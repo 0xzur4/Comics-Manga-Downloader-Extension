@@ -1,16 +1,29 @@
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
+const packChrome = require('./pack-chrome.js');
 
 const isProd = process.argv.includes('--prod');
 const projectRoot = path.resolve(__dirname, '..');
+const webpackCli = require.resolve('webpack-cli/bin/cli.js');
 
-const webpackCmd = isProd
-  ? 'webpack --config webpack.config.chrome.js --mode=production'
-  : 'webpack --config webpack.config.chrome.js';
-
-try {
-  execSync(webpackCmd, { stdio: 'inherit', cwd: projectRoot });
-  require('./pack-chrome.js');
-} catch (error) {
-  process.exit(1);
+const webpackArgs = [webpackCli, '--config', 'webpack.config.chrome.js'];
+if (isProd) {
+  webpackArgs.push('--mode=production');
 }
+
+(async () => {
+  try {
+    execFileSync(process.execPath, webpackArgs, {
+      stdio: 'inherit',
+      cwd: projectRoot,
+      env: {
+        ...process.env,
+        NODE_ENV: isProd ? 'production' : 'development',
+      },
+    });
+    await packChrome();
+  } catch (error) {
+    console.error('\n❌ Chrome / Brave build failed:', error.message);
+    process.exit(1);
+  }
+})();

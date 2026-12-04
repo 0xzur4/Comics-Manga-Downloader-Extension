@@ -57,7 +57,7 @@ jobs:
 
           # Sign using AMO (unlisted)
           npx web-ext sign \
-            --source-dir dist \
+            --source-dir dist/firefox \
             --artifacts-dir signed-firefox \
             --channel unlisted \
             --api-key "$AMO_JWT_ISSUER" \

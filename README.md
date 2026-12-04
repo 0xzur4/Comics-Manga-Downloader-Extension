@@ -36,24 +36,17 @@
     <img src="images/logo.png" alt="Logo" width="80" height="80">
   </a>
 
-  <h3 align="center">Comics / Manga Downloader Extension</h3>
+  <h3 align="center">Comics / Manga Downloader Extension (v2.0.0)</h3>
   <p align="center">
-    🦊 <a href="https://addons.mozilla.org/en-US/firefox/addon/comics-manga-dl-by-saptarshi/"><b>Install on Firefox (AMO)</b></a>
-    &nbsp;•&nbsp;
-    ⭐ <a href="https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension"><b>Star on GitHub</b></a>
+    <b>Enhanced Fork</b> of <a href="https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension">saptarshimondal/Comics-Manga-Downloader-Extension</a> (MIT License)
   </p>
 
   <p align="center">
-    A cross-browser extension to download comics / manga as CBZ, PDF, or ZIP from any site!
+    A fast, modern cross-browser (Chrome, Brave, Firefox MV3) extension to download comics, manga, and webtoons as compact PDF, CBZ, or ZIP from any site!
     <br />
-    <a href="#how-to-use"><strong>How to use »</strong></a>
-    <br />
-    <br />
-    <!-- <a href="https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension">View Demo</a> -->
-    <!-- · -->
-    <a href="https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension/issues">Report Bug</a>
+    <a href="#whats-new-in-v200"><strong>What's New in v2.0.0 »</strong></a>
     ·
-    <a href="https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension/issues">Request Feature</a>
+    <a href="#how-to-use"><strong>How to use »</strong></a>
   </p>
 </div>
 
@@ -122,13 +115,30 @@ A simple cross-browser extension to download comics / manga as CBZ, PDF, or ZIP 
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 
+## What's New in v2.0.0
+
+- **Compact, Anti-Bloat PDF Engine:**
+  - **PDF Quality Presets** (`Compact` ~10–25 MB, `Balanced` ~20–45 MB, `Original` high-res) with JPEG `/DCTDecode` passthrough, smart PNG-to-JPEG handling, and an adaptive per-page size guard so PDFs never bloat to 200–300 MB.
+  - **PDF Page Layout (`Fit` vs `A4`):** Default `Fit` mode sizes every PDF page to match each image's aspect ratio (zero white margins, automatic landscape two-page spreads, readable long-strip webtoons). Switch to `A4` in 1 click for printing.
+  - **Exact Output Summary:** Completion overlay displays the exact saved file size and page count (e.g., `Saved 14.2 MB · 48 pages`).
+- **Lazy-Load & Adaptive Auto-Scroll Capture:**
+  - Instant extraction of highest-resolution `srcset`, `data-srcset`, `<picture><source>`, common lazy-load attributes (`data-src`, `data-original`, `data-lazy-src`, `data-full-src`, etc.), plus `.avif` and unloaded (`0×0`) sibling support in Auto-Detect.
+  - Dedicated **Auto-Scroll** header button sweeps the chapter at an adaptive pace (~200 ms/step), captures images continuously (even on virtualized DOM readers that unmount offscreen pages), stops safely if infinite-scroll navigates to the next chapter, provides a live **Stop & Show Found** button, and restores your original scroll position when finished.
+- **3–4× Faster Parallel Downloads & Anti-403 Fetch Pipeline:**
+  - Fetches 4 images concurrently while preserving exact page order, with incremental RAM cleanup during PDF/archive assembly.
+  - 3-tier fetch pipeline with temporary MV3 `declarativeNetRequest` `Referer` header rules to bypass CDN hotlink 403 errors across Chrome, Brave, and Firefox.
+- **Modern UI, Dark Mode & Power-User Shortcuts:**
+  - Automatic **Light & Dark Mode** following browser/OS theme.
+  - 1-click segmented controls for **Format** (`PDF` / `CBZ` / `ZIP`), **PDF Quality**, and **Page Size** (`Fit` / `A4`), plus a collapsible **Filter** drawer and **2 col / 3 col** grid toggle.
+  - Page numbers (`#1`, `#2`, ...) on every card, **Shift+Click** range selection, **Invert** / **None** quick buttons, inline filename clear + extension badge, and keyboard shortcuts (**`Enter`** in filename or **`Ctrl+Enter`** anywhere to download).
+
 ## Quick Start
 
 1. Install the extension (see **<a href="#installation">Installation</a>** below).
-2. Open a chapter/page and **wait for images to load** (scroll once if the site lazy-loads).
-3. Click the extension icon.
-4. (Optional) Keep **Auto-detect pages** ON to preselect likely comic pages, or turn it OFF to select everything.
-5. Choose **CBZ / PDF / ZIP**, enter a filename, and click **Download**.
+2. Open a comic / manga chapter page and click the extension icon.
+3. If the site lazy-loads pages only on scroll, click **Auto-Scroll** in the header — it will sweep the chapter, capture all pages, restore your scroll position, and run **Auto-detect** automatically.
+4. Adjust pages if needed (click to toggle, **Shift+Click** to select a range, or use **Invert** / **Filter**).
+5. Pick **PDF / CBZ / ZIP** (and **Compact / Balanced / Original** + **Fit / A4** for PDF), confirm the filename, and click **Download** (or press **`Enter`** / **`Ctrl+Enter`**).
 
 ## Supported sites and limitations
 
@@ -147,6 +157,7 @@ This extension only needs a few permissions to work:
 - **activeTab**: Lets the extension access the current tab *only when you click the extension*. Used to read the images/canvases on the page you’re viewing.
 - **scripting**: Allows injecting a small content script into the current page to detect and collect page images (and run auto-detect).
 - **storage**: Saves your preferences (e.g., selected download format and Auto-detect toggle) so they persist between sessions.
+- **declarativeNetRequestWithHostAccess**: Temporarily attaches the active page's `Referer` header (and image `Accept` header) to extension background image fetches so hotlink-protected CDNs do not reject downloads with HTTP 403.
 - **host permissions (`<all_urls>`)**: Allows the extension to work on any website you choose to use it on, so it can detect images from the page you’re currently visiting.
 
 **Privacy note:** The extension processes images locally in your browser to build CBZ/PDF/ZIP files. It does not upload your browsing data or images to any server.
@@ -157,12 +168,14 @@ This extension only needs a few permissions to work:
 ## Troubleshooting
 
 **Pages are missing / blank**
-- Many readers lazy-load pages. Scroll through the chapter once, then click **Rescan**.
-- Try turning **Auto-detect pages** OFF and manually select pages.
+- Many readers lazy-load or virtualize pages. Click **Auto-Scroll** in the popup header to automatically sweep the page and capture every page, or scroll manually and click **Rescan**.
+- Try turning **Auto-detect** OFF and selecting pages manually (use **Shift+Click** for fast range selection).
 
-**PDF margins look wrong (Built-in Browser method)**
-- Set Destination: **Save as PDF**
-- More settings → Margins: **None**
+**PDF file size is larger than expected**
+- Switch **PDF Quality** to **Compact** (default, targets ~10–25 MB) or **Balanced** (~20–45 MB). **Original** preserves full resolution and will produce larger files.
+
+**PDF margins look wrong (Built-in Browser print method)**
+- Prefer Direct Download with **Fit** page layout for zero margins, or in the browser print dialog set Destination: **Save as PDF** and More settings → Margins: **None**.
 
 
 <p align="right">(<a href="#top">back to top</a>)</p>
@@ -170,31 +183,32 @@ This extension only needs a few permissions to work:
 <!-- FEATURES -->
 ## Features
 
-- **Download format**
-  - **Download as** options are ordered: **CBZ** → **PDF** → **ZIP**.
-  - Default is **CBZ** on first run. Your chosen format is remembered (saved in browser storage) and restored the next time you open the popup.
+- **Output Formats & PDF Controls**
+  - 1-click segmented selector for **PDF**, **CBZ**, and **ZIP** (your choice is saved and restored automatically).
+  - **PDF Quality Presets:** **Compact** (1100px max width, q 0.68), **Balanced** (1400px, q 0.78), and **Original** (full resolution, JPEG passthrough).
+  - **PDF Page Layout:** **Fit** (full-bleed page matching each image, landscape spreads, and long-strip webtoons) or **A4** (classic portrait A4 for printing).
+  - **Browser Print Fallback:** Subtle print icon button next to PDF options if you prefer the browser's built-in Save as PDF dialog.
 
-- **Auto-detect pages**
-  - An **Auto-detect pages (recommended)** toggle lets the extension automatically detect and select page images.
-  - Default is **ON**; the toggle state is saved and restored.
-  - **When ON:** The extension runs auto-detect and preselects likely pages.
-  - **When OFF:** No auto-scan runs; all images are selected by default.
-  - A **Rescan** button always runs auto-detect and updates the selection, regardless of the toggle state.
+- **Auto-Detect & Auto-Scroll Capture**
+  - **Auto-detect** automatically identifies comic/manga/webtoon pages (including `.webp`, `.avif`, spreads, and unloaded lazy siblings) while skipping logos, avatars, and ad banners.
+  - **Auto-Scroll** sweeps the chapter adaptively, records images in real time (even on virtualized readers), stops safely on infinite-scroll chapter changes, supports **Stop & Show Found**, and restores your scroll position.
+  - **Rescan** quickly re-reads the current DOM and re-runs auto-detect.
+
+- **Fast Gallery & Selection Tools**
+  - Automatic **Light & Dark Mode**, **2 col / 3 col** grid toggle, numbered cards (`#1`, `#2`, ...), collapsible **URL / Regex & Dimension Filter** drawer, **Shift+Click** range selection, **Invert** / **None** buttons, and **`Enter`** / **`Ctrl+Enter`** download shortcuts.
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 
 <!-- HOW TO USE -->
 ## How to use
-- Visit any website.
-- Wait for all images to finish loading.
-- Click the extension icon to open the extension popup.
-- **Auto-detect (optional):** Use **Auto-detect pages** to have the extension preselect page images, or turn it off to select all images. Use **Rescan** to run auto-detect again at any time.
-- Select or adjust the images you want to include in the output.
-- You can filter images by image dimensions or by image URL.
-- Enter a file name, choose **Download as** (**CBZ** by default; **PDF** or **ZIP**; your choice is remembered), choose a download method, and click **Download**.
-  - **CBZ** (default): Direct download; images are packaged in page order (e.g. 001.jpg, 002.png).
-  - **PDF**: Direct download or Built-in browser (print to PDF).
-  - **ZIP**: Direct download only; images are packaged in page order.
+- Visit any comic, manga, or webtoon chapter page.
+- Click the extension icon to open the popup.
+- If the site only loads images as you scroll, click **Auto-Scroll** (you can click **Stop & Show Found** anytime).
+- **Auto-detect** preselects the chapter pages automatically; fine-tune with click, **Shift+Click** (range), **Invert**, **None**, or the collapsible **Filter** drawer (URL/regex & dimensions).
+- Choose **PDF**, **CBZ**, or **ZIP** (for PDF, pick **Compact / Balanced / Original** and **Fit / A4**), check the filename, and click **Download** (or press **`Enter`** / **`Ctrl+Enter`**).
+  - **PDF:** Direct download with smart compression & page-fit layout, or click the print icon for Built-in Browser print-to-PDF.
+  - **CBZ:** Direct download packaging original images in zero-padded order (`001.jpg`, `002.webp`, ...).
+  - **ZIP:** Direct download packaging original images in zero-padded order.
 
 ### Download methods
 
@@ -243,15 +257,13 @@ This method is for testing or development. The add-on is **temporary**—Firefox
 [![Firefox Load Temporary Add-on Screenshot][firefox-load-temporary-add-on]](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension)
 * Select the **.zip** file you have downloaded for firefox.
 
-#### Google Chrome
+#### Google Chrome & Brave
 
-* Visit the [releases](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension/releases) page.
-* Download the release **.zip** asset for chrome.
-[![Installation Chrome zip Screenshot][release-screenshot-chrome-zip]](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension/releases)
-* Unzip the downloaded file.
-* Open Google Chrome and visit the `chrome://extensions` page.
+* Visit the [releases](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension/releases) page (or build locally with `npm run start:chrome` / `npm run pack:all -- --prod`).
+* Download and unzip the release **.zip** asset for Chrome, or use the local **`dist/chrome`** folder directly.
+* Open **Google Chrome** (`chrome://extensions`) or **Brave** (`brave://extensions`).
 * Turn on **Developer mode**.
-* Click **Load unpacked** and select the unzipped folder.
+* Click **Load unpacked** and select the unzipped folder (or `dist/chrome`).
 
 [![Installation Chrome Screen Shot][installation-chrome-screenshot]](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension)
 
@@ -285,17 +297,20 @@ Please read the following to setup the project locally for development.
 
 3. **Build Commands** (one-time builds):
    
-   For Firefox:
+   For Firefox (outputs to `dist/firefox`):
    ```sh
    npm run start:firefox
    ```
    
-   For Chrome:
+   For Chrome & Brave (outputs to `dist/chrome`):
    ```sh
    npm run start:chrome
    ```
    
-   These commands will bundle the project under **"dist"** directory without running the watcher.
+   For all browsers at once:
+   ```sh
+   npm run build:all
+   ```
 
 4. **Development Commands** (watch mode - auto-rebuild on file changes):
    
@@ -304,22 +319,23 @@ Please read the following to setup the project locally for development.
    npm run dev:firefox
    ```
    
-   For Chrome:
+   For Chrome & Brave:
    ```sh
    npm run dev:chrome
    ```
    
-   These commands will bundle the project under **"dist"** directory and watch for any code modification, automatically rebuilding when files change.
+   These commands will bundle the project under **`dist/firefox`** or **`dist/chrome`** and watch for any code modification, automatically rebuilding when files change.
 
 5. **Testing the Extension**:
    
-   For Chrome:
-   - Visit `chrome://extensions` page
+   For Chrome & Brave:
+   - Visit `chrome://extensions` (Chrome) or `brave://extensions` (Brave)
    - Turn on "Developer mode"
-   - Click "Load unpacked" and select the **"dist"** directory
+   - Click "Load unpacked" and select the **`dist/chrome`** directory
    - Reload the extension manually to update after code changes
    
    For Firefox:
+   - Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select **`dist/firefox/manifest.json`**, or run:
    ```sh
    npm run ext
    ```
@@ -407,6 +423,8 @@ Don't forget to give the project a star! Thanks again!
 ## License
 
 Distributed under the MIT License. See `LICENSE.txt` for more information.
+
+Original upstream project by [Saptarshi Mondal](https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension). All original copyright and MIT license notices are preserved.
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 

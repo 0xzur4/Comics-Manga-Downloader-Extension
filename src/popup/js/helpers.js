@@ -1,54 +1,65 @@
 export const dump = function (variable, type = false) {
-    const op = JSON.stringify(variable, null, 4)
-    console.log(type ? `(${typeof variable}) ${op}` : op)
-}
+    const op = JSON.stringify(variable, null, 4);
+    console.log(type ? `(${typeof variable}) ${op}` : op);
+};
 
-export const hasSomeParentTheClass = function(element, classname) {
+export const hasSomeParentTheClass = function (element, classname) {
     try {
-        if (element.className.split(' ').indexOf(classname)>=0) return true;
-        return element.parentNode && hasSomeParentTheClass(element.parentNode, classname);
-    } catch(e) {        
-        // console.log(e);
-        return false
+        if (!element) return false;
+        if (typeof element.closest === 'function') {
+            return Boolean(element.closest(`.${classname}`));
+        }
+        if (element.classList && typeof element.classList.contains === 'function') {
+            if (element.classList.contains(classname)) return true;
+        } else if (typeof element.className === 'string' && element.className.split(' ').includes(classname)) {
+            return true;
+        }
+        return Boolean(element.parentNode && hasSomeParentTheClass(element.parentNode, classname));
+    } catch {
+        return false;
     }
-}
+};
 
 export const triggerEvent = function (el, type) {
-    // IE9+ and other modern browsers
-    if ('createEvent' in document) {
-        var e = document.createEvent('HTMLEvents');
+    if (!el) return;
+    if (typeof Event === 'function') {
+        el.dispatchEvent(new Event(type, { bubbles: false, cancelable: true }));
+    } else if ('createEvent' in document) {
+        const e = document.createEvent('HTMLEvents');
         e.initEvent(type, false, true);
         el.dispatchEvent(e);
-    } else {
-        // IE8
-        var e = document.createEventObject();
-        e.eventType = type;
-        el.fireEvent('on' + e.eventType, e);
     }
-}
-
+};
 
 export const srcType = (src) => {
-    return src.startsWith("data") ? 'data' : 'url';
-}
-
-
-const formats={
-    png: "iVBORw0KGgo=",
-    jpeg: "/9g=",
-    gif: "R0lG",
-    "svg+xml": "PA=="
+    if (!src || typeof src !== 'string') return 'url';
+    return src.startsWith('data:') ? 'data' : 'url';
 };
-const defaultFormat="png";
 
-const bytesToBase64=byteArray=>
-    btoa(byteArray.reduce((a,e)=>a+String.fromCharCode(e),""))
+const formats = {
+    png: 'iVBORw0KGgo=',
+    jpeg: '/9g=',
+    gif: 'R0lG',
+    'svg+xml': 'PA==',
+};
+const defaultFormat = 'png';
 
-const getFormat=byteArray=>{
-    for(let format in formats){
-        let header=formats[format];
-        
-        if(bytesToBase64(byteArray.slice(0,atob(header).length))==header){
+export const bytesToBase64 = (byteArray) => {
+    const bytes = byteArray instanceof Uint8Array ? byteArray : new Uint8Array(byteArray);
+    const CHUNK_SIZE = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK_SIZE)));
+    }
+    return btoa(parts.join(''));
+};
+
+const getFormat = (byteArray) => {
+    const detected = detectImageType(byteArray);
+    if (detected !== 'unknown') return detected;
+    for (const format in formats) {
+        const header = formats[format];
+        if (bytesToBase64(byteArray.slice(0, atob(header).length)) === header) {
             return format;
         }
     }
@@ -57,45 +68,42 @@ const getFormat=byteArray=>{
 
 export const getBase64Image = async (srcUrl) => {
     try {
-        let response=await fetch(srcUrl,{
-            method:"GET",
-            mode:"cors",
-            cache:"default"
+        const response = await fetch(srcUrl, {
+            method: 'GET',
+            mode: 'cors',
+            cache: 'default',
         });
-        let arrayBuffer=await response.arrayBuffer();
-        let bytes=[].slice.call(new Uint8Array(arrayBuffer));
-        
-        if(!bytes.length) {
+        const arrayBuffer = await response.arrayBuffer();
+        const bytes = new Uint8Array(arrayBuffer);
+
+        if (!bytes.length) {
             return {
-                "mime": null, 
-                "data": null
+                mime: null,
+                data: null,
             };
         }
-        
+
         const format = getFormat(bytes);
-        // Ensure we have a valid format, default to jpeg if unknown
         const mime = format && format !== 'UNKNOWN' ? format : 'jpeg';
-        let base64=`data:image/${mime};base64,`+bytesToBase64(bytes);
+        const base64 = `data:image/${mime};base64,${bytesToBase64(bytes)}`;
 
         return {
-            "mime": mime, 
-            "data": base64
+            mime,
+            data: base64,
         };
     } catch (error) {
         console.error('Error fetching image:', error);
         return {
-            "mime": null,
-            "data": null
+            mime: null,
+            data: null,
         };
     }
-}
+};
 
 export const calculateAspectRatioFit = (srcWidth, srcHeight, maxWidth, maxHeight) => {
-
-    var ratio = Math.min(maxWidth / srcWidth, maxHeight / srcHeight);
-
-    return { width: srcWidth*ratio, height: srcHeight*ratio };
-}
+    const ratio = Math.min(maxWidth / srcWidth, maxHeight / srcHeight);
+    return { width: srcWidth * ratio, height: srcHeight * ratio };
+};
 
 /**
  * Sanitize a string for use as a filesystem-safe filename.
@@ -114,7 +122,7 @@ export const sanitizeFileName = (fileName) => {
     const reservedNames = [
         'CON', 'PRN', 'AUX', 'NUL',
         'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
-        'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
+        'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
     ];
     const nameWithoutExt = sanitized.split('.')[0].toUpperCase();
     if (nameWithoutExt && reservedNames.includes(nameWithoutExt)) {
@@ -159,6 +167,7 @@ export const normalizeImageUrl = (src, baseHref) => {
     const trimmed = src.trim();
     if (trimmed === '') return null;
     if (trimmed.startsWith('data:')) return trimmed;
+    if (trimmed.startsWith('blob:')) return trimmed;
     try {
         return new URL(trimmed, baseHref).href;
     } catch {
@@ -191,27 +200,27 @@ export const deduplicateImageUrls = (urls, baseHref) => {
  * @returns {'jpeg'|'png'|'webp'|'gif'|'avif'|'unknown'}
  */
 export function detectImageType(bytes) {
-  const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const n = u.length;
+    const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const n = u.length;
 
-  if (n < 3) return 'unknown';
-  // JPEG: FF D8 FF
-  if (u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return 'jpeg';
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (n >= 8 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47 &&
-      u[4] === 0x0d && u[5] === 0x0a && u[6] === 0x1a && u[7] === 0x0a) return 'png';
-  // GIF: GIF87a or GIF89a
-  if (n >= 6 && u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 &&
-      u[3] === 0x38 && (u[4] === 0x37 || u[4] === 0x39) && u[5] === 0x61) return 'gif';
-  // WebP: RIFF....WEBP (bytes 0-3 RIFF, 8-11 WEBP)
-  if (n >= 12 && u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 &&
-      u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) return 'webp';
-  // AVIF: ISO BMFF - ftyp at 4, then brand avif/avis at 8
-  if (n >= 12 && u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70) {
-    const brand = String.fromCharCode(u[8], u[9], u[10], u[11]);
-    if (brand === 'avif' || brand === 'avis') return 'avif';
-  }
-  return 'unknown';
+    if (n < 3) return 'unknown';
+    // JPEG: FF D8 FF
+    if (u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return 'jpeg';
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (n >= 8 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47 &&
+        u[4] === 0x0d && u[5] === 0x0a && u[6] === 0x1a && u[7] === 0x0a) return 'png';
+    // GIF: GIF87a or GIF89a
+    if (n >= 6 && u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 &&
+        u[3] === 0x38 && (u[4] === 0x37 || u[4] === 0x39) && u[5] === 0x61) return 'gif';
+    // WebP: RIFF....WEBP (bytes 0-3 RIFF, 8-11 WEBP)
+    if (n >= 12 && u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 &&
+        u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) return 'webp';
+    // AVIF: ISO BMFF - ftyp at 4, then brand avif/avis at 8
+    if (n >= 12 && u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70) {
+        const brand = String.fromCharCode(u[8], u[9], u[10], u[11]);
+        if (brand === 'avif' || brand === 'avis') return 'avif';
+    }
+    return 'unknown';
 }
 
 /**
@@ -220,20 +229,64 @@ export function detectImageType(bytes) {
  * @returns {boolean}
  */
 export function isLikelyHtml(bytes) {
-  const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const n = Math.min(u.length, 512);
-  let start = 0;
-  // Skip BOM
-  if (u.length >= 3 && u[0] === 0xef && u[1] === 0xbb && u[2] === 0xbf) start = 3;
-  for (let i = start; i <= n - 4; i++) {
-    const c = u[i];
-    if (c === 0x3c) { // '<'
-      if (u[i + 1] === 0x21 && u[i + 2] === 0x44 && u[i + 3] === 0x4f) return true; // <!DO
-      if (u[i + 1] === 0x68 && u[i + 2] === 0x74 && u[i + 3] === 0x6d) return true; // <htm
-      if (u[i + 1] === 0x48 && u[i + 2] === 0x54 && u[i + 3] === 0x4d) return true; // <HTM
+    const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const n = Math.min(u.length, 512);
+    let start = 0;
+    // Skip BOM
+    if (u.length >= 3 && u[0] === 0xef && u[1] === 0xbb && u[2] === 0xbf) start = 3;
+    for (let i = start; i <= n - 4; i++) {
+        const c = u[i];
+        if (c === 0x3c) { // '<'
+            if (u[i + 1] === 0x21 && (u[i + 2] === 0x44 || u[i + 2] === 0x64) && (u[i + 3] === 0x4f || u[i + 3] === 0x6f)) return true; // <!DO / <!do
+            if (u[i + 1] === 0x68 && u[i + 2] === 0x74 && u[i + 3] === 0x6d) return true; // <htm
+            if (u[i + 1] === 0x48 && u[i + 2] === 0x54 && u[i + 3] === 0x4d) return true; // <HTM
+        }
     }
-  }
-  return false;
+    return false;
+}
+
+/**
+ * Parse an HTML `srcset` / `data-srcset` attribute string and return the highest-resolution URL.
+ * Safely handles URLs containing commas in query parameters or CDN transformation paths.
+ * @param {string} srcset
+ * @returns {string|null}
+ */
+export function parseBestSrcsetUrl(srcset) {
+    if (!srcset || typeof srcset !== 'string') return null;
+    const trimmed = srcset.trim();
+    if (!trimmed) return null;
+
+    // Split srcset entries: comma followed by whitespace (avoids splitting commas inside URLs like /w_800,q_80/img.jpg)
+    const rawParts = trimmed.split(/,\s+/);
+    let bestUrl = null;
+    let bestScore = -1;
+
+    for (const part of rawParts) {
+        const entry = part.trim();
+        if (!entry) continue;
+        const tokens = entry.split(/\s+/);
+        const url = tokens[0]?.replace(/,+$/, '');
+        if (!url || url.startsWith('data:image/gif') || url.startsWith('data:image/svg+xml')) continue;
+
+        let score = 1;
+        if (tokens.length > 1) {
+            const desc = tokens[tokens.length - 1].toLowerCase();
+            if (desc.endsWith('w')) {
+                const w = parseFloat(desc.slice(0, -1));
+                if (Number.isFinite(w) && w > 0) score = w;
+            } else if (desc.endsWith('x')) {
+                const x = parseFloat(desc.slice(0, -1));
+                if (Number.isFinite(x) && x > 0) score = x * 1000;
+            }
+        }
+
+        if (score >= bestScore) {
+            bestScore = score;
+            bestUrl = url;
+        }
+    }
+
+    return bestUrl;
 }
 
 export const getBase64ImageMime = (data) => {
@@ -242,13 +295,12 @@ export const getBase64ImageMime = (data) => {
             return null;
         }
         // Extract mime type from data URI: data:image/jpeg;base64,...
-        const mimeMatch = data.match(/data:image\/([^;]+)/);
+        const mimeMatch = data.match(/data:image\/([^;]+)/i);
         if (mimeMatch && mimeMatch[1]) {
             const mime = mimeMatch[1].toLowerCase();
-            // Validate mime type - jsPDF supports: jpeg, png, webp
-            const validMimes = ['jpeg', 'jpg', 'png', 'webp'];
-            if (validMimes.includes(mime) || validMimes.includes(mime.replace('jpeg', 'jpg'))) {
-                return mime === 'jpg' ? 'jpeg' : mime; // Normalize jpg to jpeg
+            const validMimes = ['jpeg', 'jpg', 'png', 'webp', 'gif', 'avif'];
+            if (validMimes.includes(mime)) {
+                return mime === 'jpg' ? 'jpeg' : mime;
             }
         }
         // Fallback: try to extract from the format we have
@@ -264,4 +316,4 @@ export const getBase64ImageMime = (data) => {
         console.error('Error extracting mime type:', error);
         return null;
     }
-}
+};

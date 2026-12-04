@@ -3,714 +3,285 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Image Downloader</title>
-
+  <meta name="color-scheme" content="light dark" />
+  <title>Comics / Manga Downloader</title>
   <link rel="stylesheet" href="./css/main.css" type="text/css" />
-  <link rel="stylesheet" href="./css/nouislider.min.css" type="text/css" />
-
-  <style>
-    html,
-    body {
-      overflow-y: scroll;
-      overflow-x: hidden;
-      height: 100%;
-      margin: 0;
-      width: 100%;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    * { box-sizing: border-box; }
-
-    main {
-      display: flex;
-      flex-direction: column;
-      min-height: 100vh;
-      width: 100%;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    .grid {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 4px 0;
-    }
-
-    .grid td { padding: 2px; }
-    .grid td:first-child { padding-left: 0; }
-    .grid td:last-child { padding-right: 0; }
-    .grid td input[type='text'],
-    .grid td input[type='button'],
-    .grid td input[type='number'],
-    .grid td select { width: 100%; }
-
-    #filters_container,
-    #downloads_container {
-      z-index: 1;
-      position: sticky;
-      padding: 12px;
-      background: var(--neutral-lightest);
-      width: 100%;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    #filters_container {
-      top: 0;
-      border-bottom: 1px solid var(--border-color);
-      padding-bottom: 8px;
-    }
-
-    /* Select2-like dimension filter */
-    .dimension-filter-select2 {
-      position: relative;
-      flex: 1 1 0%;
-      width: 100%;
-      min-width: 0;
-    }
-    .dimension-filter-trigger {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 4px;
-      min-height: 32px;
-      padding: 4px 28px 4px 8px;
-      font-size: 12px;
-      line-height: 1.4;
-      border: 1px solid #aaa;
-      border-radius: 4px;
-      background: #fff;
-      cursor: pointer;
-      outline: none;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    .dimension-filter-trigger:hover { border-color: #999; }
-    .dimension-filter-trigger:focus,
-    .dimension-filter-select2.open .dimension-filter-trigger {
-      border-color: #5897fb;
-      box-shadow: 0 0 0 1px #5897fb;
-    }
-    .dimension-filter-trigger::after {
-      content: '';
-      position: absolute;
-      top: 50%;
-      right: 10px;
-      width: 0;
-      height: 0;
-      margin-top: -2px;
-      border: 5px solid transparent;
-      border-top-color: #666;
-      pointer-events: none;
-    }
-    .dimension-filter-select2.open .dimension-filter-trigger::after {
-      margin-top: -7px;
-      border-top-color: transparent;
-      border-bottom-color: #666;
-    }
-    .dimension-filter-placeholder { color: #999; }
-    .dimension-filter-choices {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-    .dimension-filter-choice {
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 6px;
-      font-size: 12px;
-      border: 1px solid #e0e0e0;
-      border-radius: 4px;
-      background: #f4f4f4;
-      color: #333;
-      white-space: nowrap;
-      max-width: 140px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .dimension-filter-choice .remove {
-      margin-left: 4px;
-      padding: 0 2px;
-      color: #999;
-      font-size: 16px;
-      line-height: 1;
-      cursor: pointer;
-      border: none;
-      background: none;
-    }
-    .dimension-filter-choice .remove:hover { color: #c00; }
-    .dimension-filter-dropdown {
-      position: absolute;
-      top: 100%;
-      left: 0;
-      right: 0;
-      z-index: 1000;
-      margin-top: 2px;
-      max-height: 200px;
-      overflow-y: auto;
-      border: 1px solid #aaa;
-      border-radius: 4px;
-      background: #fff;
-      box-shadow: 0 4px 8px rgba(0,0,0,0.15);
-      display: none;
-    }
-    .dimension-filter-select2.open .dimension-filter-dropdown { display: block; }
-    .dimension-filter-option {
-      padding: 6px 10px;
-      font-size: 12px;
-      cursor: pointer;
-      user-select: none;
-      transition: background 0.1s;
-    }
-    .dimension-filter-option:hover { background: #f0f0f0; }
-    .dimension-filter-option.selected { background: #e8f4ff; color: #333; }
-    .dimension-filter-option[data-value=""] {
-      font-weight: 500;
-      border-bottom: 1px solid #eee;
-    }
-
-    #clearQuery,
-    #open_options_button {
-      cursor: pointer;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      width: 30px;
-      height: 30px;
-
-      border-radius: var(--border-radius-md);
-      border: 0;
-      margin-bottom: 4px;
-      background: var(--input-background);
-    }
-
-    #clearQuery .toggle {
-      height: 20px;
-      transition: var(--transition-transform);
-    }
-    #clearQuery.collapsed .toggle { transform: rotate(-135deg); }
-
-    #open_options_button img { height: 18px; }
-
-    .noUi-state-drag { cursor: grabbing; }
-    .noUi-horizontal { height: 12px; }
-    .noUi-target {
-      border-color: var(--accent);
-      transition: var(--transition-border-color);
-    }
-    .noUi-target[disabled] { border-color: var(--border-color); }
-    .noUi-connects { cursor: pointer; }
-    .noUi-connect {
-      background: var(--accent);
-      transition: var(--transition-background);
-    }
-    .noUi-target[disabled] .noUi-connect { background: var(--input-background); }
-
-    .noUi-horizontal .noUi-origin .noUi-handle {
-      cursor: grab;
-      top: -5px;
-      right: -9px;
-      width: 18px;
-      height: 18px;
-      border-radius: 50%;
-      border-color: var(--accent);
-      transition: var(--transition-border-color);
-    }
-    .noUi-horizontal .noUi-origin[disabled] .noUi-handle {
-      cursor: help;
-      border-color: var(--border-color);
-    }
-
-    .noUi-handle::before,
-    .noUi-handle::after {
-      top: 3px;
-      height: 10px;
-    }
-    .noUi-handle::before { left: 6px; }
-    .noUi-handle::after { left: 9px; }
-
-    #only_images_from_links_container { padding: 1px; }
-
-    #images_container {
-      flex: 1;
-      display: grid;
-      gap: var(--images-container-gap);
-      padding: var(--images-container-padding);
-      padding-top: 9px; /* Account for checkbox 3px margin */
-      background: var(--neutral-lighter);
-      width: 100%;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    #select_all_checkbox_container .select_all_checkbox {
-      grid-column: 1 / -1;
-      font-weight: bold;
-    }
-
-    #images_container .card {
-      cursor: pointer;
-      overflow: hidden;
-      position: relative;
-
-      display: grid;
-      grid-template-rows: 1fr auto;
-      justify-items: center;
-      align-items: center;
-      min-height: 200px;
-
-      box-shadow: var(--elevation-1);
-      border-radius: var(--border-radius-sm);
-      border: 2px solid transparent;
-      background: var(--neutral-lightest);
-
-      transition: var(--transition-border-color), var(--transition-box-shadow);
-    }
-
-    #images_container .card > img {
-      grid-row: 1;
-      align-self: center;
-      justify-self: center;
-    }
-
-    #images_container .card:hover { box-shadow: var(--elevation-2); }
-    #images_container .card.checked { border-color: var(--accent); }
-
-    #images_container img {
-      background: var(--image-background); /* Useful for transparent images */
-      width: auto;
-      height: auto;
-      max-width: 100%;
-      max-height: 100%;
-      object-fit: contain; /* Preserve aspect ratio, fit within container */
-      display: block; /* Remove inline spacing */
-    }
-
-    #images_container .checkbox,
-    #images_container .image_url_container,
-    #images_container .actions {
-      position: absolute;
-      transition: var(--transition-opacity);
-      opacity: 0;
-    }
-
-    #images_container .card.checked .checkbox,
-    #images_container .card:hover .checkbox,
-    #images_container .card:hover .image_url_container,
-    #images_container .card:hover .actions { opacity: 1; }
-
-    #images_container .checkbox { top: 4px; left: 4px; }
-
-    #images_container .actions { top: 4px; right: 4px; }
-
-    #images_container .actions button {
-      cursor: pointer;
-      border-radius: var(--border-radius-md);
-      border: 2px solid var(--neutral);
-      background-position: center;
-      background-repeat: no-repeat;
-      background-size: 24px;
-      padding: 15px;
-      transition: var(--transition-background);
-      background-color: var(--neutral-lightest);
-    }
-    #images_container .actions button:hover { background-color: var(--neutral-lighter); }
-
-    #images_container .image_url_container { right: 4px; bottom: 4px; left: 4px; }
-
-    /* checkbox */
-    #select_all_checkbox_container {
-      flex: 1;
-      display: grid;
-      gap: var(--images-container-gap);
-      padding: var(--images-container-padding);
-      padding-top: 9px;
-      background: var(--neutral-lighter);
-    }
-
-    #images_container .checkbox {
-      width: 34px;
-      height: 34px;
-
-      border-radius: var(--border-radius-md);
-      border: 2px solid var(--neutral);
-      background: var(--neutral-lightest);
-
-      transition: var(--transition-background), var(--transition-border-color), var(--transition-opacity);
-    }
-
-    #images_container .card.checked .checkbox {
-      background: var(--accent);
-      border-color: var(--accent);
-    }
-
-    #images_container .checkbox::after {
-      position: absolute;
-      top: calc(50% - 9px);
-      left: calc(50% - 9px);
-      width: 18px;
-      height: 12px;
-      content: '';
-      transform: rotate(-45deg);
-      border: 4px solid var(--neutral-lightest);
-      border-top: 0;
-      border-right: 0;
-      transition: var(--transition-border-color), var(--transition-opacity);
-    }
-
-    #images_container .card:hover .checkbox::after { border-color: var(--neutral-light); }
-    #images_container .card.checked .checkbox::after { border-color: var(--neutral-lightest); }
-    /* checkbox */
-
-    /* actions */
-    #images_container .actions {
-      display: flex;
-      gap: 4px;
-    }
-    /* actions */
-
-    /* image_url_container */
-    #images_container .image_url_container { background: var(--neutral-lighter); }
-    #images_container .image_url_container input[type='text'] {
-      width: 100%;
-      margin-bottom: 0;
-    }
-    /* image_url_container */
-
-    /* Downloading Overlay */
-    #downloading_overlay {
-      position: fixed;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      background: rgba(0, 0, 0, 0.85);
-      z-index: 10000;
-      display: none;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      color: var(--neutral-lightest);
-    }
-
-    #downloading_overlay.show { display: flex; }
-
-    #downloading_content {
-      text-align: center;
-      padding: 24px;
-      background: var(--neutral-lightest);
-      color: var(--neutral);
-      border-radius: var(--border-radius-md);
-      box-shadow: var(--elevation-3);
-      min-width: 300px;
-      max-width: 400px;
-    }
-
-    #downloading_content h3 {
-      margin: 0 0 16px 0;
-      font-size: 18px;
-      color: var(--neutral);
-    }
-
-    #download_progress_bar {
-      width: 100%;
-      height: 8px;
-      background: var(--input-background);
-      border-radius: 4px;
-      overflow: hidden;
-      margin: 16px 0;
-    }
-
-    #download_progress_fill {
-      height: 100%;
-      background: var(--accent);
-      width: 0%;
-      transition: width 0.3s ease;
-    }
-
-    #download_progress_text {
-      font-size: 14px;
-      color: var(--neutral);
-      margin-top: 8px;
-    }
-
-    #download_error_message {
-      color: #d32f2f;
-      margin-top: 12px;
-      font-size: 14px;
-      display: none;
-    }
-
-    #download_error_message.show { display: block; }
-
-    #download_overlay_close {
-      display: none;
-      margin-top: 16px;
-      padding: 8px 20px;
-      font-size: 14px;
-      cursor: pointer;
-      border: 1px solid var(--border-color);
-      border-radius: var(--border-radius-md);
-      background: var(--neutral-lightest);
-      color: var(--neutral);
-    }
-    #download_overlay_close:hover { background: var(--neutral-lighter); }
-    #downloading_overlay.show-close #download_overlay_close { display: inline-block; }
-
-    #download_format_wrapper,
-    #download_type_wrapper {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      min-width: 0;
-    }
-
-    .download-section-label {
-      margin: 0;
-      font-size: 12px;
-      line-height: 1.25;
-      white-space: nowrap;
-      flex-shrink: 0;
-      height: 1.25em;
-    }
-
-    #download_format_wrapper select,
-    #download_type_wrapper select {
-      width: 100%;
-      min-height: 32px;
-      box-sizing: border-box;
-    }
-
-    .download-direct-only-hint {
-      margin: 0;
-      font-size: 11px;
-      color: var(--neutral, #666);
-      line-height: 1.2;
-    }
-
-    /* =========================================================
-       ✅ PROFESSIONAL DOWNLOAD BAR (drop-in replacement)
-       This overrides the earlier #downloads_container styles.
-       ========================================================= */
-
-    #downloads_container{
-      position: sticky;
-      bottom: 0;
-
-      display: grid;
-      grid-template-columns: minmax(240px, 1fr) minmax(140px, 180px) minmax(180px, 240px) 120px;
-      gap: 12px;
-
-      padding: 12px 16px;
-      align-items: end;
-
-      background: var(--neutral-lightest);
-      border-top: 1px solid var(--border-color);
-      box-shadow: 0 -2px 10px rgba(0,0,0,0.06);
-
-      width: 100%;
-      max-width: 100%;
-      box-sizing: border-box;
-    }
-
-    #download_format_wrapper,
-    #download_type_wrapper{
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 0;
-    }
-
-    .download-section-label{
-      margin: 0;
-      font-size: 11px;
-      line-height: 1.1;
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-      color: rgba(0,0,0,0.65);
-      height: 12px; /* fixed label row height */
-      white-space: nowrap;
-    }
-
-    #downloads_container input[type="text"],
-    #downloads_container select,
-    #downloads_container input[type="button"]{
-      height: 36px;
-      font-size: 13px;
-      border-radius: 6px;
-      box-sizing: border-box;
-    }
-
-    /* Filename + button need to visually align with label+control groups */
-    #fileName{
-      margin-top: calc(12px + 6px); /* label height + gap */
-      padding: 0 10px;
-      width: 100%;
-      min-width: 0;
-    }
-
-    #downloadFormat,
-    #downloadType{
-      padding: 0 10px;
-      width: 100%;
-      min-width: 0;
-      min-height: 36px; /* normalize */
-    }
-
-    #download{
-      margin-top: calc(12px + 6px);
-      padding: 0 14px;
-      font-weight: 600;
-      border-radius: 8px;
-      width: 100%;
-    }
-
-    #download:disabled{
-      opacity: 0.65;
-      cursor: not-allowed;
-    }
-
-    #download_direct_only_hint{
-      margin: 6px 0 0 0;
-      font-size: 11px;
-      line-height: 1.25;
-      color: rgba(0,0,0,0.6);
-    }
-
-    @media (max-width: 720px){
-      #downloads_container{
-        grid-template-columns: 1fr 1fr;
-        grid-template-rows: auto auto auto;
-      }
-
-      #fileName{
-        grid-column: 1 / -1;
-        margin-top: 0; /* stacked layout */
-      }
-
-      #download{
-        grid-column: 1 / -1;
-        margin-top: 0;
-        width: 100%;
-      }
-    }
-  </style>
 </head>
 
 <body>
-  <main>
-    <div id="filters_container">
-      <div style="display: flex; align-items: center; gap: 4px;">
-        <input
-          type="text"
-          id="query"
-          placeholder="Filter by URL"
-          title="Filter by parts of the URL or regular expressions."
-          value=""
-          style="flex: 1 1 0%;"
-        />
-
-        <button id="clearQuery" class="" title="Toggle advanced filters">
-          <img class="toggle" src="./images/times.svg" />
-        </button>
-        <button id="open_options_button" title="Options" style="visibility: hidden;">
-          <img src="./images/cog.svg" />
-        </button>
+  <div id="app_shell" inert>
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand-cluster">
+        <img class="brand-icon" src="./popup/icon/32.png" alt="" width="20" height="20" />
+        <h1 class="app-title">Manga Downloader</h1>
+        <span id="selectionBadge" class="count-badge" aria-live="polite">0 / 0</span>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 4px; margin-top: 8px;">
-        <label for="dimensionFilter" style="font-size: 12px; white-space: nowrap;">Filter by dimensions:</label>
-        <div id="dimensionFilter" class="dimension-filter-select2" title="Filter images by dimensions">
-          <div class="dimension-filter-trigger" tabindex="0">
-            <span class="dimension-filter-placeholder">Select dimensions...</span>
+      <div class="header-actions">
+        <button
+          type="button"
+          id="toggleFiltersBtn"
+          class="icon-btn"
+          aria-expanded="false"
+          aria-controls="filters_panel"
+          title="Filter images by URL or dimensions"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+          </svg>
+          <span>Filter</span>
+          <span id="activeFilterCount" class="filter-dot hidden"></span>
+        </button>
+
+        <button
+          type="button"
+          id="gridColsToggle"
+          class="icon-btn"
+          title="Switch thumbnail grid between 2 and 3 columns"
+          aria-label="Switch grid columns"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7"></rect>
+            <rect x="14" y="3" width="7" height="7"></rect>
+            <rect x="14" y="14" width="7" height="7"></rect>
+            <rect x="3" y="14" width="7" height="7"></rect>
+          </svg>
+          <span id="gridColsLabel">3 col</span>
+        </button>
+
+        <button
+          type="button"
+          id="autoScrollScanBtn"
+          class="icon-btn accent-subtle-btn"
+          title="Auto-scroll page from top to bottom to trigger all lazy-loaded pages, then return to your reading position"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="7 13 12 18 17 13"></polyline>
+            <polyline points="7 6 12 11 17 6"></polyline>
+          </svg>
+          <span>Auto-Scroll</span>
+        </button>
+
+        <button
+          type="button"
+          id="autoDetectRescan"
+          class="icon-btn"
+          title="Quickly rescan current DOM for loaded images and re-run auto-detect"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          <span>Rescan</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Optional Host Permission Banner (Firefox MV3) -->
+    <div id="permission_banner" class="permission-banner hidden" role="alert">
+      <span>Site access permission is required to download cross-origin images.</span>
+      <button type="button" id="grantPermissionBtn">Grant Access</button>
+    </div>
+
+    <!-- Collapsible Filters Panel -->
+    <search id="filters_panel" class="filters-panel" hidden>
+      <div class="filter-row">
+        <div class="search-input-wrap">
+          <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <label for="query" class="visually-hidden">Filter by URL</label>
+          <input
+            type="search"
+            id="query"
+            placeholder="Filter by URL or regex..."
+            title="Filter by parts of the URL or regular expressions"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            value=""
+          />
+          <button
+            type="button"
+            id="clearQuery"
+            class="inline-clear-btn"
+            title="Clear URL filter"
+            aria-label="Clear URL filter"
+          >&times;</button>
+        </div>
+        <button type="button" id="resetFiltersBtn" class="text-btn hidden">Reset</button>
+      </div>
+
+      <div class="filter-row">
+        <span class="filter-label" id="dimensionFilterLabel">Size:</span>
+        <div
+          id="dimensionFilter"
+          class="dimension-filter-select2"
+          aria-labelledby="dimensionFilterLabel"
+          title="Filter images by dimensions"
+        >
+          <div class="dimension-filter-trigger" tabindex="0" role="button" aria-haspopup="listbox" aria-expanded="false">
+            <span class="dimension-filter-placeholder">All dimensions</span>
             <span class="dimension-filter-choices"></span>
           </div>
-          <div class="dimension-filter-dropdown">
-            <div class="dimension-filter-option" data-value="">All dimensions</div>
+          <div class="dimension-filter-dropdown" role="listbox" aria-multiselectable="true">
+            <div class="dimension-filter-option selected" data-value="" role="option" aria-selected="true">All dimensions</div>
           </div>
         </div>
       </div>
+    </search>
 
-      <div id="auto_detect_container" style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px;">
-        <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
-          <input type="checkbox" id="autoDetectToggle" checked title="Auto-detect comic/manga pages from the image list">
-          <span>Auto-detect pages (recommended)</span>
+    <!-- Selection Toolbar -->
+    <div class="selection-toolbar" role="toolbar" aria-label="Selection tools">
+      <div id="select_all_checkbox_container"></div>
+
+      <div class="toolbar-right">
+        <label class="toggle-chip" for="autoDetectToggle" title="Automatically select comic/manga pages and skip ads or icons">
+          <input type="checkbox" id="autoDetectToggle" checked />
+          <span>Auto-detect</span>
         </label>
-        <button type="button" id="autoDetectRescan" title="Re-run auto-detect on current image list (no rescan)">Rescan</button>
-        <span id="autoDetectHint" class="auto-detect-hint" style="display: none; font-size: 11px; color: #b45309;"></span>
-      </div>
-
-      <div>
-        <table class="grid">
-          <colgroup>
-            <col style="width: 45px;">
-            <col style="width: 70px;">
-            <col>
-            <col style="width: 70px;">
-          </colgroup>
-        </table>
+        <button type="button" id="invertSelectionBtn" class="chip-btn" title="Invert current selection (Shift+Click selects a range)">Invert</button>
+        <button type="button" id="clearSelectionBtn" class="chip-btn" title="Deselect all images">None</button>
       </div>
     </div>
 
-    <div class="hidden"></div>
+    <div id="autoDetectHint" class="hint-banner" hidden role="status"></div>
 
-    <div id="select_all_checkbox_container"></div>
+    <!-- Scrollable Image Gallery -->
+    <main class="gallery-scroll">
+      <div id="images_container" class="cols-3" role="list" aria-label="Page images">
+        <div class="status_message">Loading images...</div>
+      </div>
+    </main>
 
-    <div id="images_container" style="grid-template-columns: repeat(2, minmax(0px, 1fr)); width: 100%; max-width: 100%;">
-      Loading...
-    </div>
+    <!-- Compact Sticky Download Dock -->
+    <footer id="downloads_container" class="download-dock">
+      <div class="dock-options-row">
+        <!-- Format 1-click Segmented Control -->
+        <fieldset class="seg-group" id="formatRadioGroup">
+          <legend class="visually-hidden">Download format</legend>
+          <label class="seg-option" title="Download as PDF document">
+            <input type="radio" name="downloadFormat" value="pdf" />
+            <span>PDF</span>
+          </label>
+          <label class="seg-option" title="Download as Comic Book Archive (.cbz)">
+            <input type="radio" name="downloadFormat" value="cbz" checked />
+            <span>CBZ</span>
+          </label>
+          <label class="seg-option" title="Download as ZIP archive">
+            <input type="radio" name="downloadFormat" value="zip" />
+            <span>ZIP</span>
+          </label>
+        </fieldset>
 
-    <div id="downloads_container">
-      <input
-        type="text"
-        id="fileName"
-        placeholder="File name"
-        title="Set the name of the downloaded file (PDF, CBZ, or ZIP)."
-        value=""
-      />
+        <!-- PDF-Specific Controls (Quality + Page Size + Print fallback) -->
+        <div id="pdf_options_group" class="pdf-options-cluster hidden">
+          <fieldset class="seg-group" id="pdfQualityGroup">
+            <legend class="visually-hidden">PDF quality</legend>
+            <label class="seg-option" title="Compact (~10-25 MB): crisp 1100px width, smallest PDF">
+              <input type="radio" name="pdfQuality" value="compact" checked />
+              <span>Compact</span>
+            </label>
+            <label class="seg-option" title="Balanced (~20-45 MB): sharper 1400px width, moderate size">
+              <input type="radio" name="pdfQuality" value="balanced" />
+              <span>Balanced</span>
+            </label>
+            <label class="seg-option" title="Original: full resolution (larger file)">
+              <input type="radio" name="pdfQuality" value="original" />
+              <span>Original</span>
+            </label>
+          </fieldset>
 
-      <div id="download_format_wrapper">
-        <label for="downloadFormat" class="download-section-label">Download as:</label>
-        <select id="downloadFormat" title="Choose output format: CBZ, PDF, or ZIP">
-          <option value="cbz" selected>CBZ</option>
-          <option value="pdf">PDF</option>
-          <option value="zip">ZIP</option>
-        </select>
+          <button
+            type="button"
+            id="pdfPageSizeBtn"
+            class="compact-toggle-btn"
+            title="PDF page layout: Fit to image (no white borders). Click to switch to A4."
+          >Fit</button>
+
+          <button
+            type="button"
+            id="printPdfBtn"
+            class="compact-toggle-btn"
+            title="Open browser print dialog (alternative PDF export)"
+            aria-label="Print via browser dialog"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+          </button>
+        </div>
+
+        <span id="archive_hint" class="dock-archive-hint">Original images, zero re-compression</span>
       </div>
 
-      <div id="download_type_wrapper">
-        <label for="downloadType" class="download-section-label">Method:</label>
-        <select id="downloadType" title="Select a driver to download (Direct download or Built-in browser for PDF)">
-          <option value="jspdf">Direct Download</option>
-          <option value="browser">Built-In Browser</option>
-        </select>
-        <!-- <p id="download_direct_only_hint" class="download-direct-only-hint" style="display: none;">
-          CBZ/ZIP downloads are available via Direct download only.
-        </p> -->
+      <!-- Filename + Primary Download CTA -->
+      <div class="dock-action-row">
+        <div class="filename-field">
+          <label for="fileName" class="visually-hidden">File name</label>
+          <input
+            type="text"
+            id="fileName"
+            placeholder="File name..."
+            title="Output file name (press Enter to download)"
+            autocomplete="off"
+            spellcheck="false"
+            enterkeyhint="done"
+            value=""
+          />
+          <button
+            type="button"
+            id="clearFileNameBtn"
+            class="inline-clear-btn"
+            title="Clear file name"
+            aria-label="Clear file name"
+          >&times;</button>
+          <span id="fileExtBadge" class="ext-badge">.cbz</span>
+        </div>
+
+        <button
+          type="button"
+          id="download"
+          class="primary-download-btn"
+          disabled
+          title="Select images to download (shortcut: Ctrl+Enter)"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span id="downloadBtnLabel">Download</span>
+        </button>
       </div>
+    </footer>
+  </div>
 
-      <input
-        type="button"
-        id="download"
-        class="accent"
-        disabled
-        title="Select some images to download first"
-        value="Download"
-      />
-    </div>
-  </main>
-
-  <!-- Downloading Overlay -->
-  <div id="downloading_overlay" class="show" style="display: flex;">
+  <!-- Progress / Status Overlay -->
+  <div
+    id="downloading_overlay"
+    class="show"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="download_overlay_title"
+  >
     <div id="downloading_content">
-      <h3 id="download_overlay_title">Scanning pages...</h3>
-      <div id="download_progress_bar">
-        <div id="download_progress_fill" style="width: 100%;"></div>
+      <h2 id="download_overlay_title">Scanning pages...</h2>
+      <div class="progress-header">
+        <span id="download_progress_stage">Working</span>
+        <span id="download_progress_pct">0%</span>
       </div>
-      <div id="download_progress_text">Extracting images from page...</div>
-      <div id="download_error_message"></div>
-      <button type="button" id="download_overlay_close" aria-label="Close" style="display: none;">Close</button>
+      <progress id="download_progress_bar" max="100" value="0"></progress>
+      <div id="download_progress_text" aria-live="polite">Extracting images from page...</div>
+      <div id="download_error_message" role="alert"></div>
+      <div class="overlay-actions">
+        <button type="button" id="download_overlay_stop">Stop &amp; Show Found</button>
+        <button type="button" id="download_overlay_close">Close</button>
+      </div>
     </div>
   </div>
 </body>

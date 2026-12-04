@@ -1,352 +1,1021 @@
-import { srcType, getBase64Image, calculateAspectRatioFit, getBase64ImageMime, dump, normalizeImageUrl, detectImageType, isLikelyHtml } from '../popup/js/helpers';
-import { getPaddedEntryName, mimeToExtension } from '../popup/js/archiveHelpers';
+import {
+  srcType,
+  getBase64ImageMime,
+  normalizeImageUrl,
+  detectImageType,
+  isLikelyHtml,
+  bytesToBase64,
+  parseBestSrcsetUrl,
+} from '../popup/js/helpers';
+import { getPaddedEntryName } from '../popup/js/archiveHelpers';
+import {
+  getPdfQualityPreset,
+  normalizePdfPageSize,
+  calculatePdfTargetDimensions,
+  calculatePdfPageLayout,
+  shouldPreferJpegForPng,
+  shouldRetryWithFallbackQuality,
+  formatFileSize,
+} from '../popup/js/pdfHelpers';
 import { jsPDF } from 'jspdf';
 import FileSaver from 'file-saver';
 import JSZip from 'jszip';
 
 (function () {
-
-  if(window.hasRun){
-    return false;
+  if (window.__comicsMangaDownloaderLoaded) {
+    return;
   }
-  window.hasRun = true;
+  window.__comicsMangaDownloaderLoaded = true;
 
-  const fetchImages = function () {
-    const imgs = document.querySelectorAll("img");
+  const LAZY_SRC_ATTRS = [
+    'data-src',
+    'data-original',
+    'data-lazy-src',
+    'data-actualsrc',
+    'data-url',
+    'data-full-src',
+    'data-raw-src',
+    'data-pagespeed-lazy-src',
+    'data-echo',
+    'data-cfsrc',
+    'data-image',
+  ];
+  const LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset', 'srcset'];
+  const MAX_TOTAL_CANVAS_BYTES = 25 * 1024 * 1024; // Stay well below Chrome/Brave 64MB message cap
 
-    const images = [];
-    const seenUrls = new Set(); // Deduplicate by normalized URL (first occurrence wins)
-    const baseHref = typeof location !== 'undefined' ? location.href : '';
-    const MAX_DATA_URI_SIZE = 500 * 1024; // 500KB - only convert small images to avoid message size limits
-
-    imgs.forEach(function (img, i) {
-      // Normalize img.src for uniqueness (trim, resolve relative to page)
-      const normalizedUrl = normalizeImageUrl(img.src, baseHref);
-      if (normalizedUrl == null || seenUrls.has(normalizedUrl)) return;
-      seenUrls.add(normalizedUrl);
-
-      img.dataset.download_id = images.length;
-
-      // Optimization: Get dimensions from already-loaded images
-      // This avoids the popup needing to load images just to get dimensions
-      let width = 0;
-      let height = 0;
-
-      if (img.complete && (img.naturalWidth || img.width)) {
-        width = img.naturalWidth || img.width;
-        height = img.naturalHeight || img.height;
+  const isPlaceholderSrc = (url, img) => {
+    if (!url) return true;
+    const trimmed = url.trim();
+    if (!trimmed || trimmed === 'about:blank' || trimmed.startsWith('javascript:')) return true;
+    if (trimmed.startsWith('data:image/')) {
+      const w = img?.naturalWidth || 0;
+      const h = img?.naturalHeight || 0;
+      if (trimmed.startsWith('data:image/gif') || trimmed.startsWith('data:image/svg+xml')) {
+        if (w <= 4 || h <= 4) return true;
       }
+      // Tiny 1x1 / 2x2 transparent PNG/WebP spacer
+      if (w > 0 && h > 0 && w <= 2 && h <= 2 && trimmed.length < 400) {
+        return true;
+      }
+    }
+    // Empty src="" resolves img.src to current page URL in browsers
+    if (img && typeof location !== 'undefined') {
+      const rawAttr = img.getAttribute('src');
+      if ((!rawAttr || !rawAttr.trim()) && trimmed === location.href) {
+        return true;
+      }
+    }
+    return false;
+  };
 
-      // Try to get image as data URI if it's already loaded, same-origin, and small
-      // This avoids re-fetching in the popup for small images
-      let imageData = null;
-      if (img.complete && width > 0 && height > 0) {
-        // Only convert small images to data URI to avoid message size limits
-        const estimatedSize = width * height * 3; // Rough estimate: width * height * 3 bytes (RGB)
-        if (estimatedSize < MAX_DATA_URI_SIZE) {
-          try {
-            // Only convert to data URI if it's same-origin or already loaded
-            // This avoids CORS issues and re-fetching
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0);
-            imageData = canvas.toDataURL('image/jpeg', 0.85); // Use 0.85 quality for balance
-
-            // Check actual size - if too large, don't use data URI
-            if (imageData.length > MAX_DATA_URI_SIZE) {
-              imageData = null;
-            }
-          } catch (e) {
-            // Canvas might be tainted (CORS), fall back to URL
-            // This is expected for cross-origin images
+  const getBestSrcFromPictureOrSrcset = (img) => {
+    // 1. Check <picture><source> siblings for highest-res candidate
+    const picture = img.parentElement && img.parentElement.tagName === 'PICTURE' ? img.parentElement : null;
+    if (picture) {
+      const sources = picture.querySelectorAll('source');
+      for (const source of sources) {
+        for (const attr of LAZY_SRCSET_ATTRS) {
+          const val = source.getAttribute(attr);
+          const best = parseBestSrcsetUrl(val);
+          if (best && !isPlaceholderSrc(best, img)) {
+            return best;
           }
         }
       }
+    }
+    // 2. Check img's own data-srcset / srcset
+    for (const attr of LAZY_SRCSET_ATTRS) {
+      const val = img.getAttribute(attr);
+      const best = parseBestSrcsetUrl(val);
+      if (best && !isPlaceholderSrc(best, img)) {
+        return best;
+      }
+    }
+    return null;
+  };
 
-      images.push({
-        'src': imageData || img.src, // Use data URI if available, otherwise URL
-        'type': imageData ? 'data' : srcType(img.src),
-        'width': width, // Send dimensions so popup doesn't need to load for dimensions
-        'height': height,
-        'originalSrc': img.src // Always keep original URL for download
-      });
-    });
+  const getBestImgSrc = (img) => {
+    // Prefer lazy full-res attributes when primary src is empty or a placeholder
+    const primary = img.currentSrc || img.src || '';
+    const primaryValid = !isPlaceholderSrc(primary, img);
 
-    const canvases = document.querySelectorAll('canvas');
-    let id = images.length;
-
-    for(let canvas of canvases){
-      images.push({
-        'src': canvas.toDataURL('image/jpeg'),
-        'type': 'data',
-        'width': canvas.width,
-        'height': canvas.height
-      })
+    for (const attr of LAZY_SRC_ATTRS) {
+      const candidate = img.getAttribute(attr);
+      if (candidate && candidate.trim() && !isPlaceholderSrc(candidate.trim(), img)) {
+        // If primary isn't loaded yet or is a placeholder, take the lazy attribute immediately
+        if (!primaryValid) {
+          return candidate.trim();
+        }
+      }
     }
 
+    const srcsetBest = getBestSrcFromPictureOrSrcset(img);
+    if (srcsetBest) {
+      return srcsetBest;
+    }
+
+    if (primaryValid) {
+      return primary;
+    }
+
+    for (const attr of LAZY_SRC_ATTRS) {
+      const candidate = img.getAttribute(attr);
+      if (candidate && candidate.trim()) {
+        return candidate.trim();
+      }
+    }
+    return primary;
+  };
+
+  const extractImgDimensions = (img) => {
+    if (img.complete && (img.naturalWidth || img.width)) {
+      return {
+        width: img.naturalWidth || img.width || 0,
+        height: img.naturalHeight || img.height || 0,
+      };
+    }
+    // Fallback to declared layout attributes for unloaded lazy images (>= 100px avoids 1x1 spacers)
+    const attrW = parseInt(img.getAttribute('data-width') || img.getAttribute('width') || '0', 10);
+    const attrH = parseInt(img.getAttribute('data-height') || img.getAttribute('height') || '0', 10);
+    if (attrW >= 100 && attrH >= 100) {
+      return { width: attrW, height: attrH };
+    }
+    return { width: 0, height: 0 };
+  };
+
+  const harvestImgElementIntoMap = (img, collectedMap, baseHref) => {
+    if (!img || img.tagName !== 'IMG') return;
+    const rawSrc = getBestImgSrc(img);
+    const normalizedUrl = normalizeImageUrl(rawSrc, baseHref);
+    if (normalizedUrl == null) return;
+
+    const { width, height } = extractImgDimensions(img);
+    const existing = collectedMap.get(normalizedUrl);
+    if (existing) {
+      // Upgrade dimensions in-place if image finished loading later during scroll
+      if ((!existing.width || !existing.height) && width > 0 && height > 0) {
+        existing.width = width;
+        existing.height = height;
+      }
+      return;
+    }
+
+    collectedMap.set(normalizedUrl, {
+      src: normalizedUrl,
+      type: srcType(normalizedUrl),
+      width,
+      height,
+      originalSrc: normalizedUrl,
+    });
+  };
+
+  const harvestCanvases = (targetArray) => {
+    const canvases = document.querySelectorAll('canvas');
+    let totalCanvasBytes = 0;
+
+    for (const canvas of canvases) {
+      if (!canvas.width || !canvas.height) continue;
+      if (totalCanvasBytes >= MAX_TOTAL_CANVAS_BYTES) break;
+      try {
+        // Export JPEG to keep message size compact; guards against tainted canvases & Brave Shields
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        if (!dataUrl || dataUrl === 'data:,' || !dataUrl.startsWith('data:image/')) continue;
+        if (totalCanvasBytes + dataUrl.length > MAX_TOTAL_CANVAS_BYTES) continue;
+        totalCanvasBytes += dataUrl.length;
+        targetArray.push({
+          src: dataUrl,
+          type: 'data',
+          width: canvas.width,
+          height: canvas.height,
+        });
+      } catch {
+        // Tainted cross-origin canvas or restricted canvas read — skip safely without crashing scan
+      }
+    }
+  };
+
+  const fetchImages = function () {
+    const collectedMap = new Map();
+    const baseHref = typeof location !== 'undefined' ? location.href : '';
+
+    document.querySelectorAll('img').forEach((img) => {
+      harvestImgElementIntoMap(img, collectedMap, baseHref);
+    });
+
+    const images = Array.from(collectedMap.values());
+    harvestCanvases(images);
     return images;
-  }
+  };
+
+  // --- Adaptive Auto-Scroll & Real-Time Image Harvester ---
+  let isAutoScrolling = false;
+  let autoScrollAbort = false;
+
+  const findPrimaryScrollTarget = () => {
+    const docEl = document.scrollingElement || document.documentElement || document.body;
+    const winH = window.innerHeight || docEl?.clientHeight || 800;
+    const docScrollable = Math.max(0, (docEl?.scrollHeight || 0) - winH);
+
+    let bestEl = null;
+    let bestScrollable = docScrollable;
+
+    // Check if the reader uses an internal scrollable pane instead of window scroll
+    const candidates = document.querySelectorAll('main, article, section, div');
+    for (let i = 0; i < candidates.length && i < 250; i++) {
+      const el = candidates[i];
+      if (el.clientHeight < 240) continue;
+      const diff = el.scrollHeight - el.clientHeight;
+      if (diff <= bestScrollable + 300) continue;
+      const style = window.getComputedStyle(el);
+      if (style && (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay')) {
+        bestEl = el;
+        bestScrollable = diff;
+      }
+    }
+
+    if (bestEl) {
+      return {
+        getScrollTop: () => bestEl.scrollTop,
+        getScrollLeft: () => bestEl.scrollLeft,
+        setScroll: (top, left) => {
+          bestEl.scrollTo({ top, left, behavior: 'instant' });
+        },
+        getMaxScroll: () => Math.max(0, bestEl.scrollHeight - bestEl.clientHeight),
+        getViewportHeight: () => bestEl.clientHeight || winH,
+      };
+    }
+
+    return {
+      getScrollTop: () => window.scrollY || docEl?.scrollTop || 0,
+      getScrollLeft: () => window.scrollX || docEl?.scrollLeft || 0,
+      setScroll: (top, left) => {
+        window.scrollTo({ top, left, behavior: 'instant' });
+      },
+      getMaxScroll: () => Math.max(0, (docEl?.scrollHeight || 0) - (window.innerHeight || winH)),
+      getViewportHeight: () => window.innerHeight || winH,
+    };
+  };
+
+  const hasPendingViewportImages = (viewportH) => {
+    const imgs = document.querySelectorAll('img');
+    for (const img of imgs) {
+      const rect = img.getBoundingClientRect();
+      if (rect.bottom < -150 || rect.top > viewportH + 350) continue;
+      if (rect.width < 40 && rect.height < 40 && img.complete) continue;
+      const src = getBestImgSrc(img);
+      if (!src || isPlaceholderSrc(src, img) || !img.complete) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const sendAutoScrollProgress = (progress, text, foundCount) => {
+    browser.runtime
+      .sendMessage({
+        type: 'autoScrollProgress',
+        progress,
+        text,
+        foundCount,
+      })
+      .catch(() => {});
+  };
+
+  const autoScrollAndFetchImages = async () => {
+    if (isAutoScrolling) {
+      return { images: fetchImages(), stopped: false };
+    }
+
+    isAutoScrolling = true;
+    autoScrollAbort = false;
+
+    const baseHref = typeof location !== 'undefined' ? location.href : '';
+    const initialRouteKey =
+      typeof location !== 'undefined' ? `${location.origin}${location.pathname}${location.search}` : '';
+
+    const target = findPrimaryScrollTarget();
+    const initialTop = target.getScrollTop();
+    const initialLeft = target.getScrollLeft();
+    const initialMaxScroll = target.getMaxScroll();
+    // Guard against runaway infinite-scroll next-chapter feeds
+    const maxAllowedScroll = Math.max(initialMaxScroll * 3.5, initialMaxScroll + 45000);
+    const MAX_SCROLL_STEPS = 140;
+
+    const collectedMap = new Map();
+    const harvestVisibleDom = () => {
+      document.querySelectorAll('img').forEach((img) => {
+        harvestImgElementIntoMap(img, collectedMap, baseHref);
+      });
+    };
+
+    // Initial harvest before moving scroll
+    harvestVisibleDom();
+
+    let observer = null;
+    if (typeof MutationObserver === 'function' && document.body) {
+      observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes' && m.target?.tagName === 'IMG') {
+            harvestImgElementIntoMap(m.target, collectedMap, baseHref);
+          } else if (m.addedNodes && m.addedNodes.length > 0) {
+            m.addedNodes.forEach((node) => {
+              if (node.nodeType !== 1) return;
+              if (node.tagName === 'IMG') {
+                harvestImgElementIntoMap(node, collectedMap, baseHref);
+              } else if (typeof node.querySelectorAll === 'function') {
+                node.querySelectorAll('img').forEach((img) => {
+                  harvestImgElementIntoMap(img, collectedMap, baseHref);
+                });
+              }
+            });
+          }
+        }
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src', 'srcset', 'data-src', 'data-original', 'data-lazy-src'],
+      });
+    }
+
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    try {
+      let currentPos = 0;
+      target.setScroll(0, initialLeft);
+      await sleep(120);
+      harvestVisibleDom();
+
+      for (let step = 0; step < MAX_SCROLL_STEPS; step++) {
+        if (autoScrollAbort) break;
+
+        // Stop immediately if infinite-scroll navigated to a different chapter URL
+        if (initialRouteKey && typeof location !== 'undefined') {
+          const nowRouteKey = `${location.origin}${location.pathname}${location.search}`;
+          if (nowRouteKey !== initialRouteKey) {
+            break;
+          }
+        }
+
+        const viewportH = target.getViewportHeight();
+        const liveMax = Math.min(target.getMaxScroll(), maxAllowedScroll);
+        if (liveMax <= 0) break;
+
+        const pct = Math.min(98, Math.max(5, Math.round((currentPos / liveMax) * 95)));
+        sendAutoScrollProgress(
+          pct,
+          `Auto-scrolling page... ${pct}% (${collectedMap.size} images found)`,
+          collectedMap.size,
+        );
+
+        await sleep(180);
+        if (autoScrollAbort) break;
+
+        // Adaptive wait: give newly triggered viewport images up to ~300ms extra to populate
+        if (hasPendingViewportImages(viewportH)) {
+          for (let waitTick = 0; waitTick < 4; waitTick++) {
+            if (autoScrollAbort) break;
+            await sleep(75);
+            if (!hasPendingViewportImages(viewportH)) break;
+          }
+        }
+
+        harvestVisibleDom();
+
+        const updatedMax = Math.min(target.getMaxScroll(), maxAllowedScroll);
+        if (currentPos >= updatedMax - 4) {
+          break;
+        }
+
+        const stride = Math.max(280, Math.round(viewportH * 0.85));
+        currentPos = Math.min(updatedMax, currentPos + stride);
+        target.setScroll(currentPos, initialLeft);
+      }
+
+      harvestVisibleDom();
+    } finally {
+      if (observer) {
+        observer.disconnect();
+      }
+      // Restore reader's original scroll position smoothly/instantly
+      try {
+        target.setScroll(initialTop, initialLeft);
+      } catch {
+        // ignore scroll restore errors
+      }
+      isAutoScrolling = false;
+    }
+
+    const images = Array.from(collectedMap.values());
+    harvestCanvases(images);
+    sendAutoScrollProgress(
+      100,
+      `Scan finished (${images.length} images found)`,
+      images.length,
+    );
+    return { images, stopped: autoScrollAbort };
+  };
 
   const fetchTitle = function () {
     return document.title;
   };
 
-  // Shared image-to-base64 and fetch helpers for both PDF and archive generation
+  const isSameOriginUrl = (url) => {
+    try {
+      const parsed = new URL(url, location.href);
+      return parsed.origin === location.origin;
+    } catch {
+      return false;
+    }
+  };
+
+  // Fetch image bytes directly inside the content script (works for blob: URLs, same-origin, and CORS-enabled CDNs with page Referer/cookies)
+  const fetchImageInContentScript = async (imgSrc) => {
+    let response;
+    try {
+      response = await fetch(imgSrc, { method: 'GET', credentials: 'include', cache: 'force-cache' });
+    } catch {
+      response = await fetch(imgSrc, { method: 'GET', credentials: 'include', cache: 'default' });
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength === 0) {
+      throw new Error('Empty image body (0 bytes)');
+    }
+    const bytes = new Uint8Array(arrayBuffer);
+    if (isLikelyHtml(bytes)) {
+      throw new Error('Response is HTML instead of an image');
+    }
+    let mime = detectImageType(bytes);
+    if (mime === 'unknown') {
+      const ct = (response.headers.get('content-type') || '').toLowerCase();
+      const ctMatch = ct.match(/image\/([a-z0-9+.-]+)/);
+      if (ctMatch && ctMatch[1]) {
+        mime = ctMatch[1] === 'jpg' ? 'jpeg' : ctMatch[1];
+      } else {
+        mime = 'jpeg';
+      }
+    }
+    const base64 = bytesToBase64(bytes);
+    return { data: `data:image/${mime};base64,${base64}`, mime };
+  };
+
+  const drawImgElementToDataUrl = (imgEl) => {
+    const width = imgEl.naturalWidth || imgEl.width;
+    const height = imgEl.naturalHeight || imgEl.height;
+    if (!width || !height) {
+      throw new Error('Image has zero dimensions');
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    // Fill white background so transparent PNG/WebP images don't render with black background in JPEG
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(imgEl, 0, 0);
+    return { data: canvas.toDataURL('image/jpeg', 0.88), mime: 'jpeg' };
+  };
+
+  // Fallback: extract already-loaded DOM <img> via canvas
   const imageToBase64 = (imgSrc) => {
     return new Promise((resolve, reject) => {
+      if (!imgSrc) {
+        reject(new Error('Empty image URL'));
+        return;
+      }
+
       const allImgs = Array.from(document.querySelectorAll('img'));
-      let imgElement = allImgs.find(img => img.src === imgSrc);
-      if (!imgElement && imgSrc) {
+      let imgElement = allImgs.find((img) => img.currentSrc === imgSrc || img.src === imgSrc);
+
+      if (!imgElement) {
         try {
-          const targetUrl = new URL(imgSrc);
-          imgElement = allImgs.find(img => {
+          const targetUrl = new URL(imgSrc, location.href);
+          imgElement = allImgs.find((img) => {
+            const candidate = img.currentSrc || img.src;
+            if (!candidate) return false;
             try {
-              const imgUrl = new URL(img.src);
+              const imgUrl = new URL(candidate, location.href);
               return imgUrl.origin === targetUrl.origin && imgUrl.pathname === targetUrl.pathname;
-            } catch (e) { return false; }
+            } catch {
+              return false;
+            }
           });
-        } catch (e) {}
+        } catch {
+          // ignore invalid URL
+        }
       }
+
       if (!imgElement) {
-        imgElement = allImgs.find(img => img.getAttribute('src') === imgSrc || img.getAttribute('data-src') === imgSrc);
-      }
-      if (!imgElement) {
-        imgElement = allImgs.find(img => {
-          const a = (img.src || '').split('?')[0];
-          const b = (imgSrc || '').split('?')[0];
-          return a === b || (img.src && img.src.includes(b)) || (imgSrc && imgSrc.includes(a));
+        imgElement = allImgs.find((img) => {
+          if (img.getAttribute('src') === imgSrc) return true;
+          return LAZY_SRC_ATTRS.some((attr) => img.getAttribute(attr) === imgSrc);
         });
       }
+
+      if (!imgElement) {
+        const targetNoQuery = imgSrc.split('?')[0];
+        if (targetNoQuery) {
+          imgElement = allImgs.find((img) => {
+            const candidate = (img.currentSrc || img.src || '').split('?')[0];
+            return candidate !== '' && candidate === targetNoQuery;
+          });
+        }
+      }
+
       if (imgElement) {
         if (!imgElement.complete || imgElement.naturalWidth === 0) {
-          const onLoad = () => {
-            try {
-              const canvas = document.createElement('canvas');
-              canvas.width = imgElement.naturalWidth || imgElement.width;
-              canvas.height = imgElement.naturalHeight || imgElement.height;
-              const ctx = canvas.getContext('2d');
-              ctx.drawImage(imgElement, 0, 0);
-              resolve({ data: canvas.toDataURL('image/jpeg', 0.95), mime: 'jpeg' });
-            } catch (err) { reject(err); }
+          let settled = false;
+          const finish = (fn) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            fn();
           };
-          const onError = () => reject(new Error('Image failed to load'));
+          const onLoad = () => finish(() => {
+            try {
+              resolve(drawImgElementToDataUrl(imgElement));
+            } catch (err) {
+              reject(err);
+            }
+          });
+          const onError = () => finish(() => reject(new Error('Image failed to load')));
           imgElement.addEventListener('load', onLoad, { once: true });
           imgElement.addEventListener('error', onError, { once: true });
-          if (imgElement.complete && imgElement.naturalWidth === 0) {
-            setTimeout(() => imgElement.naturalWidth > 0 ? onLoad() : onError(), 100);
-          }
+          const timer = setTimeout(() => {
+            if (imgElement.naturalWidth > 0) onLoad();
+            else onError();
+          }, 5000);
           return;
         }
         try {
-          const canvas = document.createElement('canvas');
-          canvas.width = imgElement.naturalWidth || imgElement.width;
-          canvas.height = imgElement.naturalHeight || imgElement.height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(imgElement, 0, 0);
-          resolve({ data: canvas.toDataURL('image/jpeg', 0.95), mime: 'jpeg' });
-        } catch (err) { reject(err); }
+          resolve(drawImgElementToDataUrl(imgElement));
+        } catch (err) {
+          reject(err);
+        }
         return;
       }
+
       const img = new Image();
       img.crossOrigin = 'anonymous';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Image load timeout'));
+        }
+      }, 5000);
       img.addEventListener('load', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
         try {
-          const canvas = document.createElement('canvas');
-          canvas.width = img.naturalWidth || img.width;
-          canvas.height = img.naturalHeight || img.height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0);
-          resolve({ data: canvas.toDataURL('image/jpeg', 0.95), mime: 'jpeg' });
-        } catch (err) { reject(err); }
+          resolve(drawImgElementToDataUrl(img));
+        } catch (err) {
+          reject(err);
+        }
       }, { once: true });
-      img.addEventListener('error', () => reject(new Error('Failed to load image')), { once: true });
+      img.addEventListener('error', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Failed to load image'));
+      }, { once: true });
       img.src = imgSrc;
-      setTimeout(() => { if (!img.complete) reject(new Error('Image load timeout')); }, 5000);
     });
   };
 
-  const fetchImageViaBackground = (imgSrc, index) => {
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('Background script request timed out')), 35000);
-      browser.runtime.sendMessage({ method: 'fetchImage', src: imgSrc, index })
-        .then((response) => {
-          clearTimeout(timeout);
-          if (browser.runtime.lastError) { reject(new Error(browser.runtime.lastError.message)); return; }
-          if (!response) { reject(new Error('No response from background script')); return; }
-          if (response.error) {
-            reject(new Error(response.error));
-            return;
-          }
-          if (response.data) resolve({ data: response.data, mime: response.mime || 'jpeg' });
-          else reject(new Error('Invalid response from background script'));
-        })
-        .catch(err => { clearTimeout(timeout); reject(err); });
+  const fetchImageViaBackground = async (imgSrc, index) => {
+    const timeoutPromise = new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Background script request timed out')), 35000);
     });
+    const response = await Promise.race([
+      browser.runtime.sendMessage({
+        method: 'fetchImage',
+        src: imgSrc,
+        index,
+        pageUrl: typeof location !== 'undefined' ? location.href : '',
+      }),
+      timeoutPromise,
+    ]);
+    if (!response) {
+      throw new Error('No response from background script');
+    }
+    if (response.error) {
+      throw new Error(response.error);
+    }
+    if (response.data) {
+      return { data: response.data, mime: response.mime || 'jpeg' };
+    }
+    throw new Error('Invalid response from background script');
   };
 
-  const processImagesInContentScript = async (images, progressCallback) => {
-    const checkedImages = images.filter(img => img.checked);
-    const total = checkedImages.length;
-    let processed = 0;
-    const processedImages = [];
-    const failedUrls = [];
-    for (let i = 0; i < images.length; i++) {
-      const { src, type, checked, originalSrc } = images[i];
-      if (!checked) continue;
+  /**
+   * 3-tier fetch pipeline for reliable cross-browser image extraction (Chrome, Firefox, Brave):
+   * - blob: URLs -> content-script fetch -> DOM canvas (never sent to background)
+   * - Same-origin http(s): -> content-script fetch (original bytes + cookies/Referer) -> background -> DOM canvas
+   * - Cross-origin http(s): -> background fetch (bypasses CORS, preserves original bytes, avoids Brave canvas farbling)
+   *                         -> content-script fetch -> DOM canvas fallback
+   */
+  const resolveImageData = async (imageSrc, index) => {
+    const errors = [];
+
+    if (imageSrc.startsWith('blob:')) {
       try {
-        let imageData = null;
-        let mime = null;
-        const imageSrc = originalSrc || src;
-        if (type === 'url' || (type === 'data' && originalSrc)) {
-          try {
-            const image = await imageToBase64(imageSrc);
-            imageData = image.data;
-            mime = image.mime;
-          } catch (canvasError) {
-            try {
-              const image = await fetchImageViaBackground(imageSrc, processed);
-              if (!image || !image.data) throw new Error('Invalid image data');
-              imageData = image.data;
-              mime = image.mime || 'jpeg';
-              if (!mime || mime === 'UNKNOWN') {
-                const m = imageData.match(/data:image\/([^;]+)/);
-                mime = m ? (m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase()) : 'jpeg';
-              }
-            } catch (fetchError) {
-              failedUrls.push({ index: processed + 1, url: imageSrc, reason: fetchError.message });
-              processed++;
-              if (progressCallback && total > 0) progressCallback(Math.round((processed / total) * 100), `Processing image ${processed} of ${total}...`);
-              continue;
-            }
-          }
-        } else {
-          mime = getBase64ImageMime(src) || 'jpeg';
-          if (mime === 'jpg') mime = 'jpeg';
-          imageData = src;
-        }
-        if (imageData && mime) {
-          processedImages.push({ src: imageData, mime, type, checked, index: processedImages.length, originalUrl: imageSrc });
-        }
-        processed++;
-        if (progressCallback && total > 0) progressCallback(Math.round((processed / total) * 100), `Processing image ${processed} of ${total}...`);
+        return await fetchImageInContentScript(imageSrc);
       } catch (err) {
-        processed++;
-        if (progressCallback && total > 0) progressCallback(Math.round((processed / total) * 100), `Processing image ${processed} of ${total}...`);
+        errors.push(`blob fetch: ${err.message}`);
+      }
+      try {
+        return await imageToBase64(imageSrc);
+      } catch (err) {
+        errors.push(`canvas: ${err.message}`);
+      }
+      throw new Error(errors.join('; '));
+    }
+
+    const tiers = isSameOriginUrl(imageSrc)
+      ? [
+          ['page fetch', () => fetchImageInContentScript(imageSrc)],
+          ['background fetch', () => fetchImageViaBackground(imageSrc, index)],
+          ['canvas', () => imageToBase64(imageSrc)],
+        ]
+      : [
+          ['background fetch', () => fetchImageViaBackground(imageSrc, index)],
+          ['page fetch', () => fetchImageInContentScript(imageSrc)],
+          ['canvas', () => imageToBase64(imageSrc)],
+        ];
+
+    for (const [label, fn] of tiers) {
+      try {
+        const res = await fn();
+        if (res && res.data) {
+          return res;
+        }
+      } catch (err) {
+        errors.push(`${label}: ${err?.message || 'failed'}`);
       }
     }
-    return processedImages;
+
+    throw new Error(errors.join(' | '));
+  };
+
+  const FETCH_CONCURRENCY = 4;
+
+  const processImagesInContentScript = async (images, progressCallback) => {
+    const checkedImages = images.filter((img) => img && img.checked);
+    const total = checkedImages.length;
+    if (total === 0) {
+      return { processedImages: [], failedUrls: [] };
+    }
+
+    const orderedResults = new Array(total).fill(null);
+    const failedUrls = [];
+    let completed = 0;
+    let nextIndex = 0;
+
+    const reportProgress = () => {
+      if (progressCallback && total > 0) {
+        progressCallback(
+          Math.round((completed / total) * 100),
+          `Fetching images (${completed} / ${total})...`,
+        );
+      }
+    };
+
+    const worker = async () => {
+      while (true) {
+        const idx = nextIndex++;
+        if (idx >= total) break;
+
+        const { src, type, checked, originalSrc } = checkedImages[idx];
+        const imageSrc = originalSrc || src;
+
+        try {
+          let imageData = null;
+          let mime = null;
+
+          if (type === 'url' || (type === 'data' && originalSrc && !originalSrc.startsWith('data:'))) {
+            const image = await resolveImageData(imageSrc, idx);
+            imageData = image.data;
+            mime = image.mime || 'jpeg';
+            if (!mime || mime === 'UNKNOWN') {
+              const m = imageData.match(/data:image\/([^;]+)/i);
+              mime = m ? (m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase()) : 'jpeg';
+            }
+          } else {
+            mime = getBase64ImageMime(src) || 'jpeg';
+            if (mime === 'jpg') mime = 'jpeg';
+            imageData = src;
+          }
+
+          if (imageData && mime) {
+            orderedResults[idx] = {
+              src: imageData,
+              mime,
+              type,
+              checked,
+              originalUrl: imageSrc,
+            };
+          } else {
+            failedUrls.push({ index: idx + 1, url: imageSrc, reason: 'Empty image data' });
+          }
+        } catch (err) {
+          failedUrls.push({
+            index: idx + 1,
+            url: imageSrc,
+            reason: err?.message || 'Unknown error',
+          });
+        } finally {
+          completed++;
+          reportProgress();
+        }
+      }
+    };
+
+    const workerCount = Math.min(FETCH_CONCURRENCY, total);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    const processedImages = [];
+    for (let i = 0; i < orderedResults.length; i++) {
+      if (orderedResults[i]) {
+        processedImages.push({
+          ...orderedResults[i],
+          index: processedImages.length,
+        });
+      }
+    }
+
+    return { processedImages, failedUrls };
+  };
+
+  const sendDownloadProgress = (progress, text, downloadFormat, error = undefined, extra = null) => {
+    const payload = {
+      type: 'downloadProgress',
+      progress,
+      text,
+      downloadFormat,
+    };
+    if (error !== undefined) {
+      payload.error = error;
+    }
+    if (extra && typeof extra === 'object') {
+      Object.assign(payload, extra);
+    }
+    browser.runtime.sendMessage(payload).catch(() => {});
   };
 
   const downloadAsArchive = async ({ fileName, downloadFormat, images }) => {
-    const progressCallback = (progress, text) => {
-      browser.runtime.sendMessage({ type: 'downloadProgress', progress, text }).catch(() => {});
+    const progressCallback = (progress, text, extra = null) => {
+      sendDownloadProgress(progress, text, downloadFormat, undefined, extra);
     };
-    progressCallback(5, 'Starting image processing...');
+
+    progressCallback(5, 'Fetching selected images...');
     const imageProgressCallback = (progress, text) => {
-      progressCallback(Math.round(progress * 0.5), text);
+      progressCallback(Math.max(5, Math.round(progress * 0.5)), text);
     };
-    const processedImages = await processImagesInContentScript(images, imageProgressCallback);
+
+    const { processedImages, failedUrls } = await processImagesInContentScript(images, imageProgressCallback);
     if (!processedImages || processedImages.length === 0) {
-      throw new Error(`No valid images to download. Some images may have unsupported formats or failed to fetch.`);
+      const sampleReason = failedUrls.length ? ` (${failedUrls[0].reason})` : '';
+      throw new Error(`No valid images to download.${sampleReason}`);
     }
+
     const total = processedImages.length;
     const zip = new JSZip();
     for (let i = 0; i < processedImages.length; i++) {
       const img = processedImages[i];
       const name = getPaddedEntryName(i, total, img.mime);
-      const base64Data = img.src.replace(/^data:image\/[^;]+;base64,/, '');
+      const commaIdx = img.src.indexOf(',');
+      const base64Data = commaIdx >= 0 ? img.src.slice(commaIdx + 1) : img.src;
       zip.file(name, base64Data, { base64: true });
-      progressCallback(50 + Math.round((i + 1) / total * 45), `Adding image ${i + 1} of ${total}...`);
+      img.src = null; // Free memory incrementally on large chapters
+      progressCallback(50 + Math.round(((i + 1) / total) * 44), `Packing image ${i + 1} / ${total}...`);
     }
-    progressCallback(95, 'Building archive...');
+
+    progressCallback(95, 'Finalizing archive...');
     const blob = await zip.generateAsync({ type: 'blob' });
     const ext = downloadFormat === 'cbz' ? '.cbz' : '.zip';
     const mimeType = downloadFormat === 'cbz' ? 'application/vnd.comicbook+zip' : 'application/zip';
     const blobWithMime = blob.slice(0, blob.size, mimeType);
     FileSaver.saveAs(blobWithMime, fileName + ext);
-    progressCallback(100, 'Download complete!');
+
+    const sizeLabel = formatFileSize(blobWithMime.size);
+    const skippedNote = failedUrls.length > 0 ? ` · ${failedUrls.length} skipped` : '';
+    progressCallback(
+      100,
+      `Saved ${sizeLabel} · ${total} ${total === 1 ? 'page' : 'pages'}${skippedNote}`,
+      { fileSizeBytes: blobWithMime.size, pageCount: total, failedCount: failedUrls.length },
+    );
   };
 
   const downloadUsingBrowser = function ({ fileName, images }) {
-    let markup = "";
+    // Build print layout safely using DOM APIs (no innerHTML / XSS risk)
+    const head = document.createElement('head');
 
-      images.forEach(function (img) {
+    const metaCharset = document.createElement('meta');
+    metaCharset.setAttribute('charset', 'utf-8');
+    head.appendChild(metaCharset);
 
-        markup += `<page size='A4'><img src='${img.src}'/></page>`
-      })
+    const metaViewport = document.createElement('meta');
+    metaViewport.setAttribute('name', 'viewport');
+    metaViewport.setAttribute('content', 'width=device-width, initial-scale=1');
+    head.appendChild(metaViewport);
 
-      document.querySelector('html').innerHTML = '';
+    const titleEl = document.createElement('title');
+    titleEl.textContent = fileName || document.title || 'download';
+    head.appendChild(titleEl);
 
-      const fullMarkup = `
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>${fileName}</title>
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+      @page {
+        size: A4;
+        margin: 0;
+      }
+      body {
+        background: rgb(204, 204, 204);
+        margin: 0;
+      }
+      .cmd-print-page {
+        background: white;
+        width: 21cm;
+        height: 29.7cm;
+        display: block;
+        margin: 0 auto 0.5cm auto;
+        box-shadow: 0 0 0.5cm rgba(0, 0, 0, 0.5);
+        page-break-after: always;
+        break-after: page;
+      }
+      .cmd-print-page:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+      @media print {
+        body {
+          background: white;
+          margin: 0;
+        }
+        .cmd-print-page {
+          margin: 0;
+          box-shadow: none;
+        }
+      }
+      .cmd-print-page img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+    `;
+    head.appendChild(styleEl);
 
-            <style type="text/css">
+    const body = document.createElement('body');
+    const printDiv = document.createElement('div');
+    printDiv.id = 'printDiv';
 
-              body {
-                background: rgb(204,204,204); 
-              }
-              page[size="A4"] {
-                background: white;
-                width: 21cm;
-                height: 29.7cm;
-                display: block;
-                margin: 0 auto;
-                // margin-bottom: 0.5cm;
-                box-shadow: 0 0 0.5cm rgba(0,0,0,0.5);
-              }
-              @media print {
-                body, page[size="A4"] {
-                  margin: 0;
-                  box-shadow: 0;
-                }
-              }
+    const imgElements = [];
+    for (const img of images) {
+      const page = document.createElement('div');
+      page.className = 'cmd-print-page';
+      const imgEl = document.createElement('img');
+      imgEl.src = img.originalSrc || img.src;
+      page.appendChild(imgEl);
+      printDiv.appendChild(page);
+      imgElements.push(imgEl);
+    }
+    body.appendChild(printDiv);
 
-              img {
-                  width: 100%; /* or any custom size */
-                  height: 100%; 
-                  object-fit: contain;
-              }
-            </style>
-          </head>
-          <body>
-              <div id="printDiv">
-                ${markup}
-              </div>
-          </body>
-      `
+    document.documentElement.replaceChildren(head, body);
 
-      document.querySelector('html').innerHTML = fullMarkup;
+    const waitImages = imgElements
+      .filter((img) => !img.complete)
+      .map(
+        (img) =>
+          new Promise((resolve) => {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          }),
+      );
 
+    Promise.all(waitImages).then(() => {
+      window.print();
+    });
 
-      Promise.all(Array.from(document.querySelectorAll('img')).filter(img => !img.complete).map(img => new Promise(resolve => { img.onload = img.onerror = resolve; }))).then(() => {
-          window.print();
+    window.addEventListener(
+      'afterprint',
+      () => {
+        window.location.reload();
+      },
+      { once: true },
+    );
+  };
+
+  const decodeBlobToJpegDataUrl = async (blob, preset, sourceBytes = 0) => {
+    const encodeCanvasToJpeg = (canvas, quality) => {
+      const url = canvas.toDataURL('image/jpeg', quality);
+      if (!url || !url.startsWith('data:image/jpeg')) {
+        throw new Error('Canvas JPEG export failed');
+      }
+      return url;
+    };
+
+    const drawToJpeg = (source, srcWidth, srcHeight) => {
+      const target = calculatePdfTargetDimensions(srcWidth, srcHeight, preset);
+      const canvas = document.createElement('canvas');
+      canvas.width = target.width;
+      canvas.height = target.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Could not acquire 2D canvas context');
+      }
+      // White background prevents transparent areas from turning black in JPEG
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, target.width, target.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, 0, 0, target.width, target.height);
+
+      let jpegUrl = encodeCanvasToJpeg(canvas, preset.quality);
+      let jpegBytes = estimateBase64Bytes(jpegUrl);
+
+      // Adaptive guard: if a noisy/high-detail WebP/PNG converts to an unexpectedly large JPEG,
+      // run one lighter pass at fallbackQuality and keep whichever is smaller.
+      if (shouldRetryWithFallbackQuality(sourceBytes, jpegBytes, preset)) {
+        try {
+          const fallbackUrl = encodeCanvasToJpeg(canvas, preset.fallbackQuality);
+          const fallbackBytes = estimateBase64Bytes(fallbackUrl);
+          if (fallbackBytes > 0 && fallbackBytes < jpegBytes) {
+            jpegUrl = fallbackUrl;
+            jpegBytes = fallbackBytes;
+          }
+        } catch {
+          // Keep primary JPEG export
+        }
+      }
+
+      // Release backing canvas bitmap memory eagerly
+      canvas.width = 0;
+      canvas.height = 0;
+      return { dataUrl: jpegUrl, bytes: jpegBytes, width: target.width, height: target.height };
+    };
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(blob);
+        try {
+          return drawToJpeg(bitmap, bitmap.width, bitmap.height);
+        } finally {
+          if (typeof bitmap.close === 'function') bitmap.close();
+        }
+      } catch {
+        // Fall through to HTMLImageElement fallback (e.g. for SVG)
+      }
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      return await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.addEventListener('load', () => {
+          try {
+            const w = img.naturalWidth || img.width;
+            const h = img.naturalHeight || img.height;
+            resolve(drawToJpeg(img, w, h));
+          } catch (err) {
+            reject(err);
+          }
+        }, { once: true });
+        img.addEventListener('error', () => reject(new Error('Image element decode failed')), { once: true });
+        img.src = objectUrl;
       });
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
 
-
-      window.addEventListener('afterprint', function () {
-        window.location.reload()
-      })
-  }
-
+  const estimateBase64Bytes = (dataUrl) => {
+    const idx = dataUrl.indexOf(';base64,');
+    if (idx < 0) return 0;
+    return Math.floor((dataUrl.length - idx - 8) * 0.75);
+  };
 
   /**
-   * Ensure image is in a format jsPDF addImage supports (jpeg or png).
-   * Uses magic-byte detection; converts webp/avif/gif/unknown via canvas to PNG if decodable.
-   * @param {{ src: string, mime?: string, originalUrl?: string }} img - data URL and optional URL for errors
-   * @returns {{ src: string, mime: 'jpeg'|'png' }} - normalized data URL and type for addImage
+   * Ensure image is in a compact format jsPDF embeds cleanly (JPEG /DCTDecode or Flate PNG).
+   * Prevents PNG/WebP bloat inside jsPDF and applies the selected PDF quality preset.
    */
-  const ensureSupportedForPdf = async (img) => {
+  const ensureSupportedForPdf = async (img, preset) => {
     const dataUrl = img.src;
     const urlForError = img.originalUrl || '(data URI)';
     if (!dataUrl || !dataUrl.startsWith('data:image/')) {
       throw new Error(`Image is not a data URL: ${urlForError}`);
     }
-    const base64 = dataUrl.indexOf(';base64,') >= 0 ? dataUrl.split(';base64,')[1] : dataUrl.replace(/^data:[^,]+,/, '');
+    const base64 =
+      dataUrl.indexOf(';base64,') >= 0
+        ? dataUrl.split(';base64,')[1]
+        : dataUrl.replace(/^data:[^,]+,/, '');
     if (!base64) {
       throw new Error(`Image data URL has no base64 payload: ${urlForError}`);
     }
@@ -355,280 +1024,294 @@ import JSZip from 'jszip';
       const binary = atob(base64);
       bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    } catch (e) {
+    } catch {
       throw new Error(`Image base64 decode failed: ${urlForError}`);
     }
     if (bytes.length === 0) {
       throw new Error(`Image response is empty (0 bytes): ${urlForError}`);
     }
     if (isLikelyHtml(bytes)) {
-      const hexSnippet = Array.from(bytes.slice(0, 32)).map(b => b.toString(16).padStart(2, '0')).join(' ');
-      throw new Error(`Image response is not a valid image (detected: text/html or challenge page). URL: ${urlForError}. First bytes (hex): ${hexSnippet}`);
+      const hexSnippet = Array.from(bytes.slice(0, 32))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join(' ');
+      throw new Error(
+        `Image response is not a valid image (detected: text/html or challenge page). URL: ${urlForError}. First bytes (hex): ${hexSnippet}`,
+      );
     }
     const detectedType = detectImageType(bytes);
-    if (detectedType === 'jpeg' || detectedType === 'png') {
-      const prefix = detectedType === 'jpeg' ? 'data:image/jpeg;base64,' : 'data:image/png;base64,';
-      const normalized = dataUrl.replace(/^data:image\/[^;]+;base64,/, prefix);
-      return { src: normalized, mime: detectedType };
+    if (detectedType === 'jpeg') {
+      if (preset.id !== 'original' && bytes.length > preset.reencodeThresholdBytes) {
+        try {
+          const jpegBlob = new Blob([bytes], { type: 'image/jpeg' });
+          const encoded = await decodeBlobToJpegDataUrl(jpegBlob, preset, bytes.length);
+          if (encoded.bytes > 0 && encoded.bytes < bytes.length) {
+            return { src: encoded.dataUrl, mime: 'jpeg', width: encoded.width, height: encoded.height };
+          }
+        } catch {
+          // Fall back to original JPEG
+        }
+      }
+      const normalized = dataUrl.replace(/^data:image\/[^;]+;base64,/, 'data:image/jpeg;base64,');
+      return { src: normalized, mime: 'jpeg' };
     }
-    // webp / gif / avif / unknown: decode and convert to PNG via canvas
-    const mimeForBlob = detectedType !== 'unknown' ? `image/${detectedType}` : 'image/png';
+
+    if (detectedType === 'png') {
+      try {
+        const pngBlob = new Blob([bytes], { type: 'image/png' });
+        const encoded = await decodeBlobToJpegDataUrl(pngBlob, preset, bytes.length);
+        if (shouldPreferJpegForPng(bytes.length, encoded.bytes, preset)) {
+          return { src: encoded.dataUrl, mime: 'jpeg', width: encoded.width, height: encoded.height };
+        }
+      } catch {
+        // Fall back to keeping the original PNG with Flate compression
+      }
+      const normalized = dataUrl.replace(/^data:image\/[^;]+;base64,/, 'data:image/png;base64,');
+      return { src: normalized, mime: 'png' };
+    }
+
+    // webp / gif / avif / svg / unknown: decode and convert to compact JPEG via canvas
+    const mimeMatch = dataUrl.match(/^data:(image\/[^;]+);/i);
+    const mimeForBlob = detectedType !== 'unknown' ? `image/${detectedType}` : (mimeMatch ? mimeMatch[1] : 'image/png');
     const blob = new Blob([bytes], { type: mimeForBlob });
     try {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      const pngDataUrl = canvas.toDataURL('image/png');
-      return { src: pngDataUrl, mime: 'png' };
+      const encoded = await decodeBlobToJpegDataUrl(blob, preset, bytes.length);
+      return { src: encoded.dataUrl, mime: 'jpeg', width: encoded.width, height: encoded.height };
     } catch (decodeErr) {
-      const snippet = Array.from(bytes.slice(0, 16)).map(b => b.toString(16).padStart(2, '0')).join(' ');
-      throw new Error(`Image response is not a valid image (detected: ${detectedType}, decode failed). URL: ${urlForError}. First bytes (hex): ${snippet}. ${decodeErr.message || ''}`);
+      const snippet = Array.from(bytes.slice(0, 16))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join(' ');
+      throw new Error(
+        `Image response is not a valid image (detected: ${detectedType}, decode failed). URL: ${urlForError}. First bytes (hex): ${snippet}. ${decodeErr?.message || ''}`,
+      );
     }
   };
 
-  const downloadUsingJSPdf = async function ({ fileName, images, imagesData }) {
+  const downloadUsingJSPdf = async function ({ fileName, images, pdfQuality, pdfPageSize }) {
+    const preset = getPdfQualityPreset(pdfQuality);
+    const pageSizeMode = normalizePdfPageSize(pdfPageSize);
 
-    // Helper function to generate PDF from image data
     const generatePDFFromData = async (imagesData, progressCallback = null) => {
       if (!imagesData || imagesData.length === 0) {
         throw new Error('No image data provided for PDF generation');
       }
-      const doc = new jsPDF("p", "mm", "a4");
 
-      const maxWidth = doc.internal.pageSize.getWidth();
-      const maxHeight = doc.internal.pageSize.getHeight();
+      let doc = pageSizeMode === 'a4'
+        ? new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true })
+        : null;
+      let probeDoc = null;
+      let pagesAdded = 0;
 
       for (let index = 0; index < imagesData.length; index++) {
         const img = imagesData[index];
         if (progressCallback) progressCallback(index + 1, imagesData.length);
-        if (!img.src || img.src === null) {
+        if (!img.src) {
           console.warn(`Skipping image ${index}: no src`);
           continue;
         }
         let normalized;
         try {
-          normalized = await ensureSupportedForPdf(img);
+          normalized = await ensureSupportedForPdf(img, preset);
         } catch (err) {
           const url = img.originalUrl || '(unknown URL)';
           console.error(`Error normalizing image ${index} for PDF:`, err, { index, url, mime: img.mime });
-          if (index === 0) throw new Error(`Failed to add first image to PDF: ${err.message}`);
+          if (index === 0 && imagesData.length === 1) {
+            throw new Error(`Failed to add image to PDF: ${err.message}`);
+          }
+          img.src = null;
           continue;
         }
+
+        // Release raw source base64 immediately once normalized to keep RAM low
+        img.src = null;
+
         try {
-          const imgProps = doc.getImageProperties(normalized.src);
-          if (!imgProps || !imgProps.width || !imgProps.height) {
-            console.warn(`Skipping image ${index}: invalid image properties`, { imgProps });
+          let imgW = normalized.width || 0;
+          let imgH = normalized.height || 0;
+          if (!imgW || !imgH) {
+            const inspector = doc || (probeDoc || (probeDoc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true })));
+            const imgProps = inspector.getImageProperties(normalized.src);
+            imgW = imgProps?.width || 0;
+            imgH = imgProps?.height || 0;
+          }
+          if (!imgW || !imgH) {
+            console.warn(`Skipping image ${index}: invalid image dimensions`);
             continue;
           }
-          const aspectRatio = calculateAspectRatioFit(imgProps.width, imgProps.height, maxWidth, maxHeight);
-          let marginX = 0, marginY = 0;
-          if(Math.round(aspectRatio.width) < Math.round(maxWidth)){
-            marginX = (maxWidth - aspectRatio.width) / 2;
-          }
-          else{
-            marginX = 0
+
+          const layout = calculatePdfPageLayout(imgW, imgH, pageSizeMode);
+
+          if (!doc) {
+            doc = new jsPDF({
+              orientation: layout.orientation,
+              unit: 'mm',
+              format: [layout.pageWidth, layout.pageHeight],
+              compress: true,
+            });
+            probeDoc = null;
+          } else if (pagesAdded > 0) {
+            if (pageSizeMode === 'fit') {
+              doc.addPage([layout.pageWidth, layout.pageHeight], layout.orientation);
+            } else {
+              doc.addPage('a4', 'p');
+            }
           }
 
-          if(Math.round(aspectRatio.height) < Math.round(maxHeight)){
-            marginY = (maxHeight - aspectRatio.height) / 2;
-          }
-          else{
-            marginY = 0;
-          }
+          const jsPdfCompression = normalized.mime === 'png' ? 'MEDIUM' : 'FAST';
+          doc.addImage(
+            normalized.src,
+            normalized.mime.toUpperCase(),
+            layout.x,
+            layout.y,
+            layout.drawWidth,
+            layout.drawHeight,
+            undefined,
+            jsPdfCompression,
+          );
+          pagesAdded++;
 
-          // Use the mime type from the image data, with fallback
-          doc.addImage(normalized.src, normalized.mime, marginX, marginY, aspectRatio.width, aspectRatio.height);
-          if(index !== imagesData.length - 1) doc.addPage();
+          // Periodically yield to keep page responsive during large chapter builds
+          if (pagesAdded % 4 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
         } catch (error) {
           const url = img.originalUrl || '(unknown URL)';
           console.error(`Error adding image ${index} to PDF:`, error, { url, mime: normalized.mime });
-          if (index === 0) throw new Error(`Failed to add first image to PDF: ${error.message}`);
         }
-
       }
-      const updatedDoc = doc;
 
-      // Hack for firefox user to forcefully downloading the file from blob
-      // https://github.com/parallax/jsPDF/issues/3391#issuecomment-1133782322 
+      if (!doc || pagesAdded === 0) {
+        throw new Error('Could not add any valid images to the PDF.');
+      }
+
+      let blob = doc.output('blob');
+      const fileSizeBytes = blob.size;
+
+      // Firefox workaround to force blob download instead of opening inline PDF viewer
+      // https://github.com/parallax/jsPDF/issues/3391#issuecomment-1133782322
       if (navigator.userAgent.toLowerCase().includes('firefox')) {
-        console.warn('Firefox detected - using alternative PDF save way...')
-        let blob = updatedDoc.output('blob')
-        blob = blob.slice(0, blob.size, 'application/octet-stream') 
-        FileSaver.saveAs(blob, `${fileName}.pdf`)
-        return
+        blob = blob.slice(0, blob.size, 'application/octet-stream');
       }
+      FileSaver.saveAs(blob, `${fileName}.pdf`);
 
-      updatedDoc.save(`${fileName}.pdf`);
+      return { pagesAdded, fileSizeBytes };
     };
 
-    // Process images directly in content script to avoid 64MB limit
-    // This avoids transferring large amounts of data through messages/ports
-    return new Promise(async (resolve, reject) => {
-      try {
-        // Process images with progress updates
-        // Send progress updates to popup via messages
-        const progressCallback = (progress, text) => {
-          console.log(`Progress: ${progress}% - ${text}`);
-          // Send progress update to popup
-          const message = {
-            type: 'downloadProgress',
-            progress: progress,
-            text: text
-          };
-          console.log('Content script: Sending progress message:', message);
-          browser.runtime.sendMessage(message)
-            .then(() => {
-              console.log('Content script: Progress message sent successfully');
-            })
-            .catch(err => {
-              // Ignore errors if popup is closed
-              console.warn('Content script: Could not send progress update:', err);
-            });
-        };
+    const progressCallback = (progress, text, extra = null) => {
+      sendDownloadProgress(progress, text, 'pdf', undefined, extra);
+    };
 
-        console.log('Processing images directly in content script...');
-        progressCallback(5, 'Starting image processing...');
-        
-        const imageProgressCallback = (progress, text) => {
-          progressCallback(Math.round(progress * 0.9), text);
-        };
-        const processedImages = await processImagesInContentScript(images, imageProgressCallback);
-        
-        if (processedImages.length === 0) {
-          reject(new Error('No valid images to download. Some images may have unsupported formats.'));
-          return;
-        }
+    try {
+      progressCallback(5, 'Fetching selected images...');
 
-        const totalImages = processedImages.length;
-        console.log('Generating PDF with', totalImages, 'images');
-        
-        // Generate PDF with progress updates
-        const pdfProgressCallback = (current, total) => {
-          const pdfProgress = 90 + Math.round((current / total) * 10); // 90-100% for PDF generation
-          progressCallback(pdfProgress, `Adding image ${current} of ${total} to PDF...`);
-        };
-        
-        await generatePDFFromData(processedImages, pdfProgressCallback);
-        console.log('PDF generation completed successfully');
-        
-        // Send 95% - PDF generated, waiting for download to start
-        progressCallback(95, 'PDF generated, starting download...');
-        
-        // Wait to ensure the download actually starts
-        // The browser needs time to process the download request
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        
-        // Send 97% - Download should be starting
-        progressCallback(97, 'Download starting...');
-        
-        // Wait longer to ensure download file is being saved
-        // Larger files need more time
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        
-        // Send 99% - Download should be in progress
-        progressCallback(99, 'Saving file...');
-        
-        // Wait a bit more to ensure download completes
-        // Give the browser time to actually save the file to disk
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        
-        // Now send 100% - Download should be complete
-        progressCallback(100, 'Download complete!');
-        console.log('Download completed - file should be saved');
-        
-        // Resolve after ensuring the message is sent
-        setTimeout(() => {
-          resolve();
-        }, 300);
-      } catch (error) {
-        console.error('Error in downloadUsingJSPdf:', error);
-        console.error('Error stack:', error.stack);
-        // Send error progress update
-        browser.runtime.sendMessage({
-          type: 'downloadProgress',
-          progress: 0,
-          text: 'Download failed',
-          error: error.message
-        }).catch(err => {
-          console.warn('Could not send error update:', err);
-        });
-        reject(error);
+      const imageProgressCallback = (progress, text) => {
+        progressCallback(Math.max(5, Math.round(progress * 0.7)), text);
+      };
+      const { processedImages, failedUrls } = await processImagesInContentScript(images, imageProgressCallback);
+
+      if (processedImages.length === 0) {
+        const sampleReason = failedUrls.length ? ` (${failedUrls[0].reason})` : '';
+        throw new Error(`No valid images to download.${sampleReason}`);
       }
-    });
 
-  }
+      const pdfProgressCallback = (current, total) => {
+        // Keep below 97% until the file is actually saved so popup doesn't close prematurely
+        const pdfProgress = 70 + Math.round((current / total) * 26); // 70-96%
+        progressCallback(pdfProgress, `Compressing & adding page ${current} / ${total}...`);
+      };
 
+      const { pagesAdded, fileSizeBytes } = await generatePDFFromData(processedImages, pdfProgressCallback);
+      progressCallback(98, 'Saving PDF file...');
+      await new Promise((resolve) => setTimeout(resolve, 250));
 
+      const sizeLabel = formatFileSize(fileSizeBytes);
+      const skippedCount = failedUrls.length + Math.max(0, processedImages.length - pagesAdded);
+      const skippedNote = skippedCount > 0 ? ` · ${skippedCount} skipped` : '';
+      progressCallback(
+        100,
+        `Saved ${sizeLabel} · ${pagesAdded} ${pagesAdded === 1 ? 'page' : 'pages'}${skippedNote}`,
+        { fileSizeBytes, pageCount: pagesAdded, failedCount: skippedCount },
+      );
+    } catch (error) {
+      console.error('Error in downloadUsingJSPdf:', error);
+      sendDownloadProgress(0, 'Download failed', 'pdf', error?.message || 'Download failed');
+      throw error;
+    }
+  };
 
+  const handler = function (data) {
+    if (!data || typeof data !== 'object') return undefined;
 
-  const handler = function (data) {   
-    if(data.method === 'fetchImages'){
-      const images = fetchImages();
-      
-      return Promise.resolve(images)
+    if (data.method === 'fetchImages') {
+      return Promise.resolve(fetchImages());
     }
 
-    if(data.method === 'generatePDF'){
+    if (data.method === 'autoScrollFetchImages') {
+      return autoScrollAndFetchImages();
+    }
 
-      const {fileName, images, downloadType, downloadFormat, imagesData} = data;
+    if (data.method === 'stopAutoScroll') {
+      autoScrollAbort = true;
+      return Promise.resolve({ stopped: true });
+    }
 
-      if(downloadType === 'browser'){
+    if (data.method === 'fetchTitle') {
+      return Promise.resolve(fetchTitle());
+    }
+
+    if (data.method === 'fetchMeta') {
+      return Promise.resolve({
+        title: document.title,
+        url: location.href,
+      });
+    }
+
+    if (data.method === 'generatePDF') {
+      const { fileName, images, downloadType, pdfQuality, pdfPageSize } = data;
+
+      if (downloadType === 'browser') {
         try {
           downloadUsingBrowser({ fileName, images });
-          return Promise.resolve("Page created successfully!")
+          return Promise.resolve('Page created successfully!');
         } catch (error) {
           console.error('Error in browser download:', error);
           return Promise.reject(error);
         }
       }
-      if(downloadType === 'jspdf'){
-        return downloadUsingJSPdf({ fileName, images, imagesData })
-          .then(() => "Pdf downloaded successfully!")
-          .catch((error) => {
-            console.error('Error in jspdf download:', error);
-            throw error;
-          });
+      if (downloadType === 'jspdf') {
+        return (async () => {
+          await downloadUsingJSPdf({ fileName, images, pdfQuality, pdfPageSize });
+          return 'Pdf downloaded successfully!';
+        })();
       }
-
     }
 
-    if(data.method === 'generateArchive'){
+    if (data.method === 'generateArchive') {
       const { fileName, downloadFormat, images } = data;
-      return downloadAsArchive({ fileName, downloadFormat, images })
-        .then(() => "Archive downloaded successfully!")
-        .catch((error) => {
+      return (async () => {
+        try {
+          await downloadAsArchive({ fileName, downloadFormat, images });
+          return 'Archive downloaded successfully!';
+        } catch (error) {
           console.error('Error in archive download:', error);
-          browser.runtime.sendMessage({
-            type: 'downloadProgress',
-            progress: 0,
-            text: 'Download failed',
-            error: error.message
-          }).catch(() => {});
+          sendDownloadProgress(0, 'Download failed', downloadFormat, error?.message || 'Archive download failed');
           throw error;
-        });
+        }
+      })();
     }
 
-    if(data.method === 'fetchTitle'){
-      return Promise.resolve(fetchTitle());
+    if (data.method === 'getImageData') {
+      return (async () => {
+        try {
+          const res = await resolveImageData(data.src, 0);
+          return res.data;
+        } catch {
+          return data.src;
+        }
+      })();
     }
 
-    if(data.method === 'getImageData'){
-      return imageToBase64(data.src)
-        .then(res => res.data)
-        .catch(err => {
-          return fetchImageViaBackground(data.src, 0)
-            .then(res => res.data)
-            .catch(() => data.src);
-        });
-    }
+    return undefined;
+  };
 
-    return false;
-  }
-
-  browser.runtime.onMessage.addListener(handler)
+  browser.runtime.onMessage.addListener(handler);
 })();
-

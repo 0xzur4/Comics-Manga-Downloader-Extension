@@ -257,4 +257,32 @@ describe('autoDetectPages Algorithm V2', () => {
     expect(selectedUrls.length).toBe(31);
     expect(selectedUrls).toContain(tinyUrl);
   });
+
+  test('11. Partially Loaded Lazy Chapter + AVIF Support (3 loaded + 17 unloaded 0x0 siblings)', () => {
+    const images = [
+      { url: 'https://cdn.mangasite.org/assets/logo.png', width: 220, height: 60 },
+      { url: 'https://cdn.mangasite.org/assets/avatar-1.jpg', width: 64, height: 64 },
+    ];
+
+    const expectedUrls = [];
+    for (let i = 1; i <= 20; i++) {
+      const url = `https://cdn.mangasite.org/chapters/solo-120/${String(i).padStart(3, '0')}.avif`;
+      // First 3 images visible in viewport have loaded dimensions; remaining 17 lazy images are 0x0
+      const loaded = i <= 3;
+      images.push({
+        url,
+        width: loaded ? 900 : 0,
+        height: loaded ? 1350 : 0,
+      });
+      expectedUrls.push(url);
+    }
+
+    images.push({ url: 'https://cdn.mangasite.org/ads/promo-banner.webp', width: 728, height: 90 });
+
+    const result = autoDetectPages(images);
+    const selectedUrls = result.selected.map((img) => img.url);
+
+    expect(result.confidence).toBeGreaterThanOrEqual(0.7);
+    expect(selectedUrls).toEqual(expectedUrls);
+  });
 });

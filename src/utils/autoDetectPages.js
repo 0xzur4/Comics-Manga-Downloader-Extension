@@ -3,8 +3,8 @@
  * Uses scoring, URL/size grouping, and group confidence. Does not re-scan the DOM.
  */
 
-const JUNK_TOKENS = /\b(logo|avatar|icon|sprite|emoji|ads|advert|banner|tracking|analytics|pixel|beacon)\b/gi;
-const IMAGE_EXT = /\.(jpg|jpeg|png|webp)(\?|$)/i;
+const JUNK_TOKENS = /(?:^|[^a-z])(logo|avatar|icon|sprite|emoji|ads|advert|banner|tracking|analytics|pixel|beacon)(?:$|[^a-z])/gi;
+const IMAGE_EXT = /\.(jpg|jpeg|png|webp|avif)(\?|$)/i;
 const WEAK_HINTS = /chapter|page|manga|comic|webtoon|reader|cdn|image/gi;
 const MIN_PAGE_SCORE = 20;
 const MIN_GROUP_COUNT = 4;
@@ -64,7 +64,7 @@ function getDimensions(img) {
 const HEX_LIKE = /^[a-f0-9]{8,}$/i;
 const UUID_LIKE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const NUMERIC = /^\d+$/;
-const EXT_RE = /\.(jpg|jpeg|png|gif|webp)(\?|$)/i;
+const EXT_RE = /\.(jpg|jpeg|png|gif|webp|avif)(\?|$)/i;
 /** Opaque ID: length threshold so per-resource tokens collapse to {id} for grouping. */
 const OPAQUE_SEGMENT_MIN_LENGTH = 20;
 /** URL-safe charset for opaque token (letters, digits, base64-ish); - at start so not a range. */
@@ -78,7 +78,7 @@ function parseUrlSafe(url) {
   try {
     const u = new URL(url);
     const pathname = u.pathname || '/';
-    const extMatch = pathname.match(/\.(jpg|jpeg|png|gif|webp)(\?|$)/i);
+    const extMatch = pathname.match(/\.(jpg|jpeg|png|gif|webp|avif)(\?|$)/i);
     const ext = extMatch ? extMatch[1].toLowerCase() : '';
     const queryless = u.origin + pathname;
     return { host: u.hostname.toLowerCase(), pathname, ext, queryless };
@@ -94,7 +94,7 @@ function parseUrlSafe(url) {
  */
 function isOpaqueIdSegment(seg) {
   if (!seg) return false;
-  const withoutExt = seg.replace(/\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i, '');
+  const withoutExt = seg.replace(/\.(jpg|jpeg|png|gif|webp|avif)(\?.*)?$/i, '');
   if (/^\d{8}[_-]\d+$/.test(withoutExt)) return true; // Catch date_id like 20260425_223
   if (withoutExt.length < OPAQUE_SEGMENT_MIN_LENGTH) return false;
   if (!OPAQUE_CHARSET.test(withoutExt)) return false;
@@ -109,13 +109,19 @@ function isOpaqueIdSegment(seg) {
 function normalizePathSegments(pathname) {
   if (!pathname) return [];
   const raw = pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
-  return raw.map((seg) => {
+  return raw.map((seg, idx) => {
     if (NUMERIC.test(seg)) return '{n}';
     if (UUID_LIKE.test(seg)) return '{uuid}';
     if (seg.length >= 8 && HEX_LIKE.test(seg)) return '{h}';
-    const withoutExt = seg.replace(/\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i, '');
+    const hasImgExt = EXT_RE.test(seg);
+    const withoutExt = seg.replace(/\.(jpg|jpeg|png|gif|webp|avif)(\?.*)?$/i, '');
+    if (NUMERIC.test(withoutExt)) return '{n}';
+    if (UUID_LIKE.test(withoutExt)) return '{uuid}';
     if (withoutExt.length >= 8 && HEX_LIKE.test(withoutExt)) return '{h}';
     if (isOpaqueIdSegment(seg)) return '{id}';
+    if (hasImgExt && idx === raw.length - 1 && /^(?:page|p)[_-]?\d+$/i.test(withoutExt)) {
+      return withoutExt.replace(/\d+/g, '{n}');
+    }
     return seg;
   });
 }
@@ -128,7 +134,7 @@ function normalizePathSegments(pathname) {
 function extractFileToken(filename) {
   if (!filename || typeof filename !== 'string') return { num: null, basePattern: '' };
   const base = filename.replace(/\?.*$/, '').split('/').pop() || '';
-  const noExt = base.replace(/\.(jpg|jpeg|png|gif|webp)$/i, '');
+  const noExt = base.replace(/\.(jpg|jpeg|png|gif|webp|avif)$/i, '');
   const numRuns = noExt.match(/\d+/g);
   const num = numRuns && numRuns.length > 0
     ? parseInt(numRuns[numRuns.length - 1], 10)
@@ -149,7 +155,7 @@ function buildUrlSignature(url) {
   const prefixSig = [parsed.host, ...prefixSegs].join('/') || parsed.host;
   const filename = (parsed.pathname.split('/').filter(Boolean).pop() || '').replace(/\?.*$/, '');
   const { basePattern } = extractFileToken(filename);
-  const ext = parsed.ext || (EXT_RE.test(filename) ? (filename.match(/\.(jpg|jpeg|png|gif|webp)/i) || [])[0].slice(1).toLowerCase() : '');
+  const ext = parsed.ext || (EXT_RE.test(filename) ? (filename.match(/\.(jpg|jpeg|png|gif|webp|avif)/i) || [])[0].slice(1).toLowerCase() : '');
   const fullSig = norm.length ? `${parsed.host}/${norm.join('/')}/${basePattern}.${ext}` : `${parsed.host}/${basePattern}.${ext}`;
   return { prefixSig, fullSig, depth, ext, pathSegments: norm, basePattern };
 }
@@ -402,20 +408,54 @@ function buildGroups(images, scores, urlMetaList, cohesionByPrefix) {
     const isWebtoon = validCount > 0 && ((tallCount / validCount >= 0.5) || hasConsistentWidth);
 
     const byBucket = new Map();
+    // Find dominant bucket for loaded siblings per fullSig so unloaded (0x0) lazy pages
+    // sharing the exact same URL pattern stay grouped with their loaded chapter pages.
+    const dominantBucketByFullSig = new Map();
+    const fullSigBucketCounts = new Map();
+    candidates.forEach(({ img, meta }) => {
+      const { w, h } = getDimensions(img);
+      if (w <= 0 || h <= 0 || !meta || !meta.fullSig) return;
+      const b = isWebtoon ? `webtoon|${Math.round(w / 50) * 50}` : orientationInvariantBucketKey(w, h);
+      if (!fullSigBucketCounts.has(meta.fullSig)) fullSigBucketCounts.set(meta.fullSig, new Map());
+      const counts = fullSigBucketCounts.get(meta.fullSig);
+      counts.set(b, (counts.get(b) || 0) + 1);
+    });
+    fullSigBucketCounts.forEach((counts, fullSig) => {
+      let topBucket = null;
+      let topCount = 0;
+      counts.forEach((cnt, b) => {
+        if (cnt > topCount) {
+          topCount = cnt;
+          topBucket = b;
+        }
+      });
+      if (topBucket) dominantBucketByFullSig.set(fullSig, topBucket);
+    });
+
     candidates.forEach(({ img, index, score, meta }) => {
       const { w, h } = getDimensions(img);
-      
+      const url = getUrl(img);
+      const isJunk = (url.match(JUNK_TOKENS) || []).length > 0;
+
+      let effectiveScore = score;
       let bucket;
-      if (isWebtoon && w > 0) {
+      if (w <= 0 && h <= 0 && !isJunk && meta && meta.fullSig && dominantBucketByFullSig.has(meta.fullSig)) {
+        bucket = dominantBucketByFullSig.get(meta.fullSig);
+        // Unloaded lazy sibling matching loaded pages' exact fullSig gets inferred page score floor
+        effectiveScore = Math.max(effectiveScore, MIN_PAGE_SCORE + 4);
+      } else if (w <= 0 && h <= 0 && !isJunk && cohesion.numericSequenceStrength >= 0.6 && cohesion.count >= MIN_GROUP_COUNT) {
+        bucket = 'nodim';
+        effectiveScore = Math.max(effectiveScore, MIN_PAGE_SCORE + 2);
+      } else if (isWebtoon && w > 0) {
         // For webtoons, bucket STRICTLY by width rounded to nearest 50px
         const wRounded = Math.round(w / 50) * 50;
         bucket = `webtoon|${wRounded}`;
       } else {
         bucket = orientationInvariantBucketKey(w, h);
       }
-      
+
       if (!byBucket.has(bucket)) byBucket.set(bucket, []);
-      byBucket.get(bucket).push({ img, index, score });
+      byBucket.get(bucket).push({ img, index, score: effectiveScore });
     });
 
     byBucket.forEach((items, bucket) => {
@@ -432,7 +472,7 @@ function buildGroups(images, scores, urlMetaList, cohesionByPrefix) {
       }
     });
 
-    if (widths.length === 0 && candidates.length >= MIN_GROUP_COUNT) {
+    if (widths.length === 0 && candidates.length >= MIN_GROUP_COUNT && !byBucket.has('nodim')) {
       groups.push({
         key: prefixSig,
         items: candidates.map(({ img, index, score }) => ({ img, index, score })),

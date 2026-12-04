@@ -1,4 +1,4 @@
-import { sanitizeFileName, getOverlayTitleForDownloadFormat, normalizeImageUrl, deduplicateImageUrls, detectImageType, isLikelyHtml } from '../helpers';
+import { sanitizeFileName, getOverlayTitleForDownloadFormat, normalizeImageUrl, deduplicateImageUrls, detectImageType, isLikelyHtml, parseBestSrcsetUrl } from '../helpers';
 
 describe('getOverlayTitleForDownloadFormat', () => {
   it('returns correct overlay label for PDF', () => {
@@ -170,5 +170,22 @@ describe('isLikelyHtml', () => {
   it('returns false for PNG magic bytes', () => {
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     expect(isLikelyHtml(bytes)).toBe(false);
+  });
+});
+
+describe('parseBestSrcsetUrl', () => {
+  it('picks highest width descriptor (w) from srcset', () => {
+    const srcset = 'https://cdn.example.com/p1-400.webp 400w, https://cdn.example.com/p1-1400.webp 1400w, https://cdn.example.com/p1-800.webp 800w';
+    expect(parseBestSrcsetUrl(srcset)).toBe('https://cdn.example.com/p1-1400.webp');
+  });
+
+  it('picks highest density descriptor (x) and handles commas inside CDN transform paths', () => {
+    const srcset = 'https://cdn.example.com/w_600,q_80/01.avif 1x, https://cdn.example.com/w_1200,q_85/01.avif 2x';
+    expect(parseBestSrcsetUrl(srcset)).toBe('https://cdn.example.com/w_1200,q_85/01.avif');
+  });
+
+  it('returns null for empty or invalid srcset', () => {
+    expect(parseBestSrcsetUrl('')).toBeNull();
+    expect(parseBestSrcsetUrl(null)).toBeNull();
   });
 });

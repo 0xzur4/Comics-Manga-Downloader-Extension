@@ -1,5 +1,21 @@
-jest.mock('../../../content/index.js', () => ({}));
-import { setState, getState, buildAppliedFiltersState, getPreferredDownloadFormat, savePreferredDownloadFormat, VALID_FORMATS, DEFAULT_DOWNLOAD_FORMAT } from '../model';
+import {
+	setState,
+	getState,
+	buildAppliedFiltersState,
+	getPreferredDownloadFormat,
+	savePreferredDownloadFormat,
+	VALID_FORMATS,
+	DEFAULT_DOWNLOAD_FORMAT,
+	getPreferredPdfQuality,
+	savePreferredPdfQuality,
+	DEFAULT_PDF_QUALITY,
+	getPreferredPdfPageSize,
+	savePreferredPdfPageSize,
+	DEFAULT_PDF_PAGE_SIZE,
+	getPreferredGridColumns,
+	savePreferredGridColumns,
+	DEFAULT_GRID_COLUMNS,
+} from '../model';
 
 describe('preferred download format (model)', () => {
 	it('VALID_FORMATS order is CBZ, PDF, ZIP', () => {
@@ -48,6 +64,44 @@ describe('preferred download format (model)', () => {
 		};
 		const format = await getPreferredDownloadFormat();
 		expect(format).toBe('cbz');
+		delete global.chrome;
+	});
+
+	it('getPreferredPdfQuality defaults to compact and restores valid stored quality', async () => {
+		expect(DEFAULT_PDF_QUALITY).toBe('compact');
+		const stored = { preferredPdfQuality: 'balanced' };
+		global.chrome = {
+			storage: {
+				local: {
+					get: () => Promise.resolve(stored),
+					set: jest.fn(() => Promise.resolve()),
+				},
+			},
+		};
+		expect(await getPreferredPdfQuality()).toBe('balanced');
+		await savePreferredPdfQuality('original');
+		expect(global.chrome.storage.local.set).toHaveBeenCalledWith({ preferredPdfQuality: 'original' });
+		delete global.chrome;
+	});
+
+	it('getPreferredPdfPageSize and getPreferredGridColumns persist valid values', async () => {
+		expect(DEFAULT_PDF_PAGE_SIZE).toBe('fit');
+		expect(DEFAULT_GRID_COLUMNS).toBe(3);
+		const stored = { preferredPdfPageSize: 'a4', preferredGridColumns: 2 };
+		global.chrome = {
+			storage: {
+				local: {
+					get: () => Promise.resolve(stored),
+					set: jest.fn(() => Promise.resolve()),
+				},
+			},
+		};
+		expect(await getPreferredPdfPageSize()).toBe('a4');
+		expect(await getPreferredGridColumns()).toBe(2);
+		await savePreferredPdfPageSize('fit');
+		expect(global.chrome.storage.local.set).toHaveBeenCalledWith({ preferredPdfPageSize: 'fit' });
+		await savePreferredGridColumns(3);
+		expect(global.chrome.storage.local.set).toHaveBeenCalledWith({ preferredGridColumns: 3 });
 		delete global.chrome;
 	});
 });

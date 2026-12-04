@@ -1,24 +1,36 @@
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const path = require('path');
 
 const isProd = process.argv.includes('--prod');
-const prodArgs = isProd ? ' -- --prod' : '';
+const isListed = process.argv.includes('--listed');
+const extraArgs = [];
+if (isProd) extraArgs.push('--prod');
+if (isListed) extraArgs.push('--listed');
 
-console.log('🚀 Building and packing for both Firefox and Chrome...\n');
+const projectRoot = path.resolve(__dirname, '..');
+
+console.log('🚀 Building and packing for Firefox, Chrome, and Brave...\n');
 
 try {
-  // Build and pack Firefox
   console.log('📦 Building Firefox extension...');
-  execSync('npm run pack:firefox' + prodArgs, { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(__dirname, 'pack-firefox.js'), ...extraArgs], {
+    stdio: 'inherit',
+    cwd: projectRoot,
+  });
   console.log('\n✅ Firefox extension packed successfully!\n');
 
-  // Build and pack Chrome
-  console.log('📦 Building Chrome extension...');
-  execSync('npm run pack:chrome' + prodArgs, { stdio: 'inherit' });
-  console.log('\n✅ Chrome extension packed successfully!\n');
+  console.log('📦 Building Chrome / Brave extension...');
+  execFileSync(process.execPath, [path.join(__dirname, 'pack-chrome-runner.js'), ...extraArgs], {
+    stdio: 'inherit',
+    cwd: projectRoot,
+  });
+  console.log('\n✅ Chrome / Brave extension packed successfully!\n');
 
-  console.log('🎉 All extensions packed successfully!');
-  console.log('   Firefox: web-ext-artifacts/firefox/');
-  console.log('   Chrome: web-ext-artifacts/chrome/chrome-extension.zip');
+  console.log('🎉 All extensions built and packed successfully!');
+  console.log('   Unpacked Firefox:        dist/firefox/');
+  console.log('   Unpacked Chrome / Brave: dist/chrome/');
+  console.log('   Firefox package:         web-ext-artifacts/firefox/');
+  console.log('   Chrome / Brave package:  web-ext-artifacts/chrome/chrome-extension.zip');
 } catch (error) {
   console.error('\n❌ Error building extensions:', error.message);
   process.exit(1);

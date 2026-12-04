@@ -1,44 +1,44 @@
 export default class View {
-	// _parent;
-	// _data;
-	// _defaultErrorMsg;
-
-	constructor(selector){
-		this._defaultErrorMsg = "Something went wrong!!";
-		this._parent = document.querySelector(selector);
+	constructor(selector) {
+		this._defaultErrorMsg = 'Something went wrong!!';
+		this._parent = typeof document !== 'undefined' ? document.querySelector(selector) : null;
 	}
 
 	showLoader() {
-	  const markup = `Loading...`;
-
-	  this._clear();
-
-	  this._appendMarkup(markup);
+		if (!this._parent) return;
+		const el = document.createElement('div');
+		el.className = 'status_message';
+		el.textContent = 'Loading...';
+		this._parent.replaceChildren(el);
 	}
 
-	showError(msg){
-		const markup = `${msg ? msg : this._defaultErrorMsg}`;
-
-	  this._clear();
-
-	  this._appendMarkup(markup);	
+	showError(msg) {
+		if (!this._parent) return;
+		const el = document.createElement('div');
+		el.className = 'status_message';
+		el.textContent = msg ? String(msg) : this._defaultErrorMsg;
+		this._parent.replaceChildren(el);
 	}
 
-	_clear(){
-		this._parent.innerHTML = '';
+	_clear() {
+		if (!this._parent) return;
+		this._parent.replaceChildren();
 	}
 
-	_appendMarkup(markup){
-		this._parent.insertAdjacentHTML('afterbegin', markup);
+	_appendContent(content) {
+		if (!this._parent || content == null) return;
+		if (content instanceof Node) {
+			this._parent.appendChild(content);
+		} else if (typeof content === 'string' && content.length > 0) {
+			this._parent.textContent = content;
+		}
 	}
 
-	render(data){
+	render(data) {
+		if (!this._parent) return;
 		this._data = data;
-
-		const markup = this._buildMarkUp();
-
-
+		const content = this._buildMarkUp();
 		this._clear();
-		this._appendMarkup(markup);
+		this._appendContent(content);
 	}
-};
+}

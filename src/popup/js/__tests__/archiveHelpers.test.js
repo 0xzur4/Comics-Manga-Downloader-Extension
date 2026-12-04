@@ -12,6 +12,7 @@ describe('archiveHelpers', () => {
       expect(mimeToExtension('png')).toBe('png');
       expect(mimeToExtension('gif')).toBe('gif');
       expect(mimeToExtension('webp')).toBe('webp');
+      expect(mimeToExtension('avif')).toBe('avif');
       expect(mimeToExtension(null)).toBe('jpg');
       expect(mimeToExtension('unknown')).toBe('jpg');
     });

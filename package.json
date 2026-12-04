@@ -1,22 +1,27 @@
 {
   "name": "comics-manga-downloader",
   "displayName": "Comics / Manga Downloader",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "description": "A cross browser extension to download comics / manga as pdf file from any site.",
   "author": "Saptarshi Mondal <mondalsaptarshi7@gmail.com>",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/saptarshimondal/Comics-Manga-Downloader-Extension"
+    "url": "https://github.com/0xzur4/Comics-Manga-Downloader-Extension"
   },
   "scripts": {
     "start:firefox": "webpack --config webpack.config.js",
     "start:chrome": "webpack --config webpack.config.chrome.js",
+    "start:brave": "webpack --config webpack.config.chrome.js",
+    "build:all": "webpack --config webpack.config.js && webpack --config webpack.config.chrome.js",
     "dev:firefox": "webpack -w --config webpack.config.js",
     "dev:chrome": "webpack -w --config webpack.config.chrome.js",
-    "ext": "web-ext run --source-dir ./dist/",
+    "dev:brave": "webpack -w --config webpack.config.chrome.js",
+    "ext": "web-ext run --source-dir ./dist/firefox/",
+    "lint:firefox": "web-ext lint --source-dir ./dist/firefox",
     "pack:firefox": "node scripts/pack-firefox.js",
     "pack:chrome": "node scripts/pack-chrome-runner.js",
+    "pack:brave": "node scripts/pack-chrome-runner.js",
     "pack:all": "node scripts/pack-all.js",
     "test": "jest"
   },

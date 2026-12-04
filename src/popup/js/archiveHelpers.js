@@ -5,9 +5,8 @@
 
 export const mimeToExtension = (mime) => {
   if (!mime) return 'jpg';
-  const m = (String(mime)).toLowerCase().replace('jpeg', 'jpg');
-  if (['jpg', 'png', 'gif', 'webp'].includes(m)) return m;
-  if (m === 'jpeg') return 'jpg';
+  const m = String(mime).toLowerCase().replace('jpeg', 'jpg');
+  if (['jpg', 'png', 'gif', 'webp', 'avif'].includes(m)) return m;
   return 'jpg';
 };
 

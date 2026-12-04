@@ -5,7 +5,8 @@
 import {
   validateImageBytes,
   isRetryableStatus,
-  fetchImageWithRetry
+  fetchImageWithRetry,
+  arrayBufferToBase64DataUri,
 } from '../imageFetch.js';
 
 describe('validateImageBytes', () => {
@@ -29,11 +30,37 @@ describe('validateImageBytes', () => {
     expect(result.mime).toBe('png');
   });
 
+  it('accepts AVIF signature (ftyp avif)', () => {
+    const avif = new Uint8Array(12);
+    avif.set([0x66, 0x74, 0x79, 0x70], 4);
+    avif.set([0x61, 0x76, 0x69, 0x66], 8);
+    const result = validateImageBytes(avif.buffer);
+    expect(result.valid).toBe(true);
+    expect(result.mime).toBe('avif');
+  });
+
+  it('rejects HTML error pages returned with HTTP 200', () => {
+    const html = new Uint8Array([...'<!DOCTYPE html><html><body>Access Denied</body></html>'].map((c) => c.charCodeAt(0)));
+    const result = validateImageBytes(html.buffer);
+    expect(result.valid).toBe(false);
+    expect(result.reason).toMatch(/HTML/i);
+  });
+
   it('accepts non-empty unknown format as jpeg (default)', () => {
     const unknown = new Uint8Array([0x00, 0x01, 0x02, 0x03]);
     const result = validateImageBytes(unknown.buffer);
     expect(result.valid).toBe(true);
     expect(result.mime).toBe('jpeg');
+  });
+});
+
+describe('arrayBufferToBase64DataUri', () => {
+  it('encodes large buffers cleanly without stack overflow', () => {
+    const buf = new Uint8Array(100000);
+    buf.fill(0x41);
+    const uri = arrayBufferToBase64DataUri(buf.buffer, 'png');
+    expect(uri.startsWith('data:image/png;base64,')).toBe(true);
+    expect(uri.length).toBeGreaterThan(130000);
   });
 });
 
@@ -122,5 +149,36 @@ describe('fetchImageWithRetry', () => {
     expect(result.mime).toBe('jpeg');
     expect(result.data.startsWith('data:image/jpeg;base64,')).toBe(true);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries on internal timeout instead of aborting immediately', async () => {
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0x01, 0x02, 0x03]);
+    global.fetch
+      .mockImplementationOnce((_, opts) => new Promise((__, reject) => {
+        opts.signal.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      }))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        arrayBuffer: () => Promise.resolve(jpegBytes.buffer.slice(0)),
+      });
+
+    const result = await fetchImageWithRetry(testUrl, { maxAttempts: 2, timeoutMs: 30 });
+    expect(result.mime).toBe('jpeg');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry when cancelled by external AbortSignal', async () => {
+    const externalController = new AbortController();
+    externalController.abort();
+
+    await expect(
+      fetchImageWithRetry(testUrl, { maxAttempts: 3, timeoutMs: 5000, signal: externalController.signal }),
+    ).rejects.toThrow(/cancelled/i);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
