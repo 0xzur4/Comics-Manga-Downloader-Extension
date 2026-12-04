@@ -1,0 +1,95 @@
+name: Tag Release (Chrome, Brave & Firefox)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0)'
+        required: true
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_publish_release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build and pack production extensions
+        run: npm run pack:all -- --prod
+
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+          mkdir -p release-assets
+          cp web-ext-artifacts/chrome/chrome-extension.zip "release-assets/comics-manga-downloader-${TAG}-chrome.zip"
+
+          FIREFOX_ZIP=$(find web-ext-artifacts/firefox -name "*.zip" -type f | head -n 1)
+          cp "$FIREFOX_ZIP" "release-assets/comics-manga-downloader-${TAG}-firefox.zip"
+
+          ls -la release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${RELEASE_TAG}"
+          NOTES_FILE="release-notes.md"
+          cat <<'EOF' | sed -E 's/^          //' > "$NOTES_FILE"
+          ## What's New in v2.0.0
+
+          ### Compact, Anti-Bloat PDF Engine
+          - **PDF Quality Presets:** `Compact` (~10–25 MB), `Balanced` (~20–45 MB), and `Original` (full resolution) with JPEG `/DCTDecode` passthrough, smart PNG-to-JPEG conversion, and an adaptive per-page size guard to prevent 200–300 MB PDF bloat.
+          - **PDF Page Layout (`Fit` vs `A4`):** Default `Fit` mode sizes every PDF page to match each image's aspect ratio (zero white margins, automatic landscape two-page spreads, readable long-strip webtoons), plus 1-click `A4` mode for printing.
+          - **Exact Output Summary:** Completion overlay displays the actual saved file size and page count.
+
+          ### Lazy-Load & Adaptive Auto-Scroll Capture
+          - Instant extraction of highest-resolution `srcset`, `data-srcset`, `<picture><source>`, expanded lazy attributes, plus `.avif` and unloaded (`0x0`) sibling support in Auto-Detect.
+          - Dedicated **Auto-Scroll** button sweeps the chapter at an adaptive pace (~200 ms/step), captures images in real time (virtualized DOM safe), stops automatically if infinite-scroll navigates to the next chapter, includes a live **Stop & Show Found** button, and restores your original scroll position.
+
+          ### Speed, Reliability & Modern UI
+          - **4x Faster Parallel Image Fetching** (4 concurrent workers preserving page order) with incremental memory cleanup and MV3 DNR `Referer` anti-403 header rules across Chrome, Brave, and Firefox.
+          - Automatic **Light & Dark Mode**, 1-click segmented controls, collapsible **Filter** drawer, **2 col / 3 col** grid density toggle, numbered cards (`#1`, `#2`, ...), **Shift+Click** range selection, **Invert / None** buttons, and **`Enter` / `Ctrl+Enter`** keyboard shortcuts.
+
+          ### Installation
+          - **Chrome / Brave:** Download `comics-manga-downloader-${TAG}-chrome.zip`, extract it, open `chrome://extensions` or `brave://extensions`, enable **Developer mode**, and click **Load unpacked**.
+          - **Firefox:** Download `comics-manga-downloader-${TAG}-firefox.zip`, open `about:debugging#/runtime/this-firefox`, and click **Load Temporary Add-on…**.
+          EOF
+
+          sed -i "s/\${TAG}/${TAG}/g" "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.zip --clobber
+          else
+            gh release create "$TAG" release-assets/*.zip \
+              --title "Comics / Manga Downloader ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
